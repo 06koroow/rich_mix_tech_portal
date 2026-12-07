@@ -27,6 +27,28 @@ yourself (you assign yourself, you reply to your own ticket).
 If sending fails, the action still goes through. Shift reports and the
 rota fall back to opening a draft in your own email app.
 
+## Per-person settings
+
+Everyone can switch email types off for themselves: the mail icon next to
+their name in the sidebar, or **Email settings** on their profile on the
+Users page. Admins and Technical Managers can change anyone's. People
+only see the types that apply to them.
+
+| Setting | Covers |
+|---|---|
+| Hires Desk: new requests nobody owns yet | New-request emails to Technical Managers + Senior Techs |
+| Hires Desk: a request is assigned to me | Assigned / new request created already assigned to you |
+| Hires Desk: updates on my requests | Replies, solved, reopened |
+| Jobs & Tasks: assigned or tagged | Task assignment and tags |
+| Maintenance: fault or order assigned | Fault / consumables assignment |
+| Rota PDFs | "Email PDF to Techs" |
+| Access requests (admins + TMs only) | Someone asks for portal access |
+
+Always sent: account approved, and shift reports (controlled by the
+recipient list in Advancing). Settings are stored in `app_settings` as
+`email_prefs:<email>` and enforced by the Email-Handler, so they apply no
+matter which screen triggered the email.
+
 ## One-time setup
 
 1. **Gmail app password** (signed in as the portal Gmail account):

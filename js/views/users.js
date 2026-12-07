@@ -871,6 +871,8 @@ RMTP.views.users = function (el, params) {
 
   /* User detail — training sheet updates in place (no scroll jump). */
   function openUser(u) {
+    // Trainers can't sign off their own training (also enforced by RLS on signoffs).
+    const canSignThis = canSign && auth.currentId() !== u.id;
     const comps = competencies();
     const cats = RMTP.TRAINING.map((c) => ({
       name: c.category, key: RMTP.slug(c.category),
@@ -892,7 +894,7 @@ RMTP.views.users = function (el, params) {
           '<p class="eyebrow">' + ui.esc(cat.name) + '</p>' +
           '<div class="flex items-center gap-2">' +
             '<span id="cnt-' + cat.key + '" class="tabular text-xs text-muted">' + st.signed + '/' + st.total + '</span>' +
-            (canSign ? '<button data-signall="' + cat.key + '" id="all-' + cat.key + '" class="btn btn-ghost !px-2.5 !py-1 text-xs">' + (st.signed === st.total ? 'All signed' : 'Sign off all') + '</button>' : '') +
+            (canSignThis ? '<button data-signall="' + cat.key + '" id="all-' + cat.key + '" class="btn btn-ghost !px-2.5 !py-1 text-xs">' + (st.signed === st.total ? 'All signed' : 'Sign off all') + '</button>' : '') +
           '</div>' +
         '</div>' +
         '<div class="h-1 rounded-full bg-panel2 overflow-hidden mb-2"><div id="bar-' + cat.key + '" class="h-full rounded-full" style="width:' + pct + '%;background:var(--accent)"></div></div>' +
@@ -905,7 +907,7 @@ RMTP.views.users = function (el, params) {
                 '<p class="text-sm truncate">' + ui.esc(c.label) + '</p>' +
                 '<p data-meta="' + c.id + '" class="text-[11px] text-muted mt-0.5">' + (rec ? 'Signed ' + stamp(rec.date) + ' by ' + ui.esc(rec.signedBy) : '') + '</p>' +
               '</div>' +
-              (canSign
+              (canSignThis
                 ? '<button data-toggle="' + c.id + '" class="btn btn-ghost !px-2.5 !py-1.5 text-xs shrink-0"' + (on ? ' style="color:var(--ok)" disabled' : '') + '>' + (on ? ui.icon('check', 'w-4 h-4') + 'Signed' : 'Sign off') + '</button>'
                 : (on ? ui.pill('Signed', 'var(--ok)') : '<span class="text-xs text-muted">\u2014</span>')) +
             '</div>';

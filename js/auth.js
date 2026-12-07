@@ -665,13 +665,14 @@ RMTP.auth = (function () {
             if (!data.firstName && !data.lastName) { ui.toast('Enter your name', 'danger'); return; }
             if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(data.email)) { ui.toast('Enter a valid email', 'danger'); return; }
             if ((data.password || '').length < 6) { ui.toast('Password needs 6+ characters', 'danger'); return; }
-            const res = await RMTP.supabase.signUp(data.email, data.password);
-            if (!res.ok) { ui.toast(res.message || 'Could not create the account', 'danger'); return; }
-            RMTP.store.upsert('users', {
-              id: RMTP.store.uid('user'), firstName: data.firstName, lastName: data.lastName, email: data.email,
-              position: data.position, admin: false, trainer: false, status: 'pending',
+            // The pending users row is created server-side by the
+            // on_auth_user_created trigger from this metadata (the client
+            // has no session yet when email confirmation is on).
+            const res = await RMTP.supabase.signUp(data.email, data.password, {
+              firstName: data.firstName, lastName: data.lastName, position: data.position,
             });
-            mode = 'signin'; draw(); ui.toast('Request sent \u2014 an admin will approve your account', 'ok');
+            if (!res.ok) { ui.toast(res.message || 'Could not create the account', 'danger'); return; }
+            mode = 'signin'; draw(); ui.toast('Request sent \u2014 confirm your email, then an admin will approve your account', 'ok');
             return;
           }
           const res = signUp(data);

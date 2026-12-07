@@ -76,6 +76,65 @@ function buildCorsHeaders(req: Request): Record<string, string> {
   };
 }
 
+// ---------- Caller authorisation (2026-12-07) ----------
+// This function runs with the service-role key, which bypasses RLS,
+// so it MUST check who is calling. Every action needs a signed-in,
+// approved (status = 'active') portal user; bulk sync and schema
+// discovery additionally need an admin / Technical Manager / Senior Tech
+// (the same people the client shows the Artifax Sync button to).
+const MANAGER_POSITIONS = ["technical manager", "senior tech"];
+const MANAGER_ONLY_ACTIONS = new Set(["sync", "discover_schema"]);
+
+function escapeLike(s: string): string {
+  return s.replace(/[\\%_]/g, (c) => "\\" + c);
+}
+
+function safeEqual(a: string, b: string): boolean {
+  if (!a || !b || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+async function authorizeCaller(
+  req: Request,
+  sb: ReturnType<typeof createClient>,
+  action: string,
+  serviceRoleKey: string,
+): Promise<{ ok: true; email: string } | { ok: false; status: number; error: string }> {
+  const token = (req.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "").trim();
+
+  // Trusted server-side callers (pg_cron): the service-role key itself, or
+  // a dedicated secret in `x-cron-secret` (set ARTIFAX_CRON_SECRET). Cron may
+  // only run the pull sync.
+  const cronSecret = Deno.env.get("ARTIFAX_CRON_SECRET") || "";
+  const isTrustedServer = safeEqual(token, serviceRoleKey) ||
+    (cronSecret && safeEqual(req.headers.get("x-cron-secret") || "", cronSecret));
+  if (isTrustedServer) {
+    return action === "sync"
+      ? { ok: true, email: "system:cron" }
+      : { ok: false, status: 403, error: "Scheduled calls may only run sync" };
+  }
+
+  if (!token) return { ok: false, status: 401, error: "Sign in required" };
+  const { data, error } = await sb.auth.getUser(token);
+  const email = data?.user?.email;
+  if (error || !email) return { ok: false, status: 401, error: "Invalid or expired session" };
+  const { data: profile } = await sb.from("users")
+    .select("id, status, admin, position")
+    .ilike("email", escapeLike(email))
+    .eq("status", "active")
+    .limit(1)
+    .maybeSingle();
+  if (!profile) return { ok: false, status: 403, error: "Your portal account is not approved" };
+  if (MANAGER_ONLY_ACTIONS.has(action)) {
+    const isManager = profile.admin === true ||
+      MANAGER_POSITIONS.includes(String(profile.position || "").trim().toLowerCase());
+    if (!isManager) return { ok: false, status: 403, error: "Only admins and technical managers can run this Artifax action" };
+  }
+  return { ok: true, email };
+}
+
 function jsonResponse(payload: unknown, status: number, corsHeaders: Record<string, string>) {
   return new Response(JSON.stringify(payload), {
     status,
@@ -2032,6 +2091,8 @@ Deno.serve(async (req: Request) => {
     const sb = createClient(supabaseUrl, serviceRoleKey);
 
     const action = String(body.action || "sync").trim().toLowerCase();
+    const auth = await authorizeCaller(req, sb, action, serviceRoleKey);
+    if (!auth.ok) return jsonResponse({ error: auth.error }, auth.status, corsHeaders);
     switch (action) {
       case "sync":
         return await handleSyncAction(sb, body, corsHeaders);

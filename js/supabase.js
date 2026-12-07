@@ -110,8 +110,14 @@ RMTP.supabase = (function () {
       return { ok: false, message: (e && e.message) || 'Network error while signing in', error: e };
     }
   }
-  async function signUp(email, password) {
-    const { data, error } = await db().auth.signUp({ email: email, password: password });
+  // `profile` ({ firstName, lastName, position }) is stored as sign-up
+  // metadata; a database trigger turns it into the pending users row.
+  async function signUp(email, password, profile) {
+    const { data, error } = await db().auth.signUp({
+      email: email,
+      password: password,
+      options: { data: profile || {} },
+    });
     if (error) return { ok: false, message: error.message, error: error };
     return { ok: true, email: data.user && data.user.email };
   }

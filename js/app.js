@@ -418,8 +418,6 @@
   // Seed first-run data, establish identity, draw chips, then route.
   (async function boot() {
     const sbOn = RMTP.supabase && RMTP.supabase.isConfigured();
-    // (SharePoint/Graph backend disabled — using Supabase backend)
-    // const spOn = !sbOn && RMTP.graph && RMTP.graph.isConfigured();
 
     if (sbOn) {
       try {

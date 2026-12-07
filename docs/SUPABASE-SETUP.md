@@ -105,8 +105,6 @@ write end-to-end.
   commented examples at the bottom of the SQL — e.g. only trainers insert sign-offs,
   only admins update users.
 - **Switching back to local mode**: blank out `url` in `supabase-config.js`.
-- **SharePoint stays available**: if you ever fill in `graph-config.js` instead,
-  the app uses SharePoint. Supabase takes priority when both are configured.
 
 ---
 

@@ -68,4 +68,3 @@ Run `docs/security-lockdown-rollback.sql`. It returns to "any signed-in account 
 - **Make `techfiles` private.** Records store public URLs, so anyone with a link can still open a file. Fix: store the object path and serve `createSignedUrl()` links (client change in `js/supabase.js` `uploadFile` + every place that renders a file URL).
 - **Finer per-table rules.** Today any active user can write any operational table (matching the app's current `can()` rules loosely). Tighten admin-only tables (e.g. `venues`, `procedures`, role views in `patch_presets`) once workflows are confirmed.
 - **Restrict sign-up to staff domains** with an Auth "before user created" hook, if freelancers don't need self sign-up.
-- Pin CDN script versions in `index.html` (`supabase-js@2`, Tailwind Play CDN). MSAL was removed in Batch 2.

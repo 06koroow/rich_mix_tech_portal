@@ -2091,15 +2091,15 @@ richmix.org.uk | Company number: 04293133 | Charity number: 1089163`;
     m.root.querySelector('#btn-copy-email-body')?.addEventListener('click', copyEmailHandler);
 
     // Download PDF handler
-    const downloadPdfHandler = () => {
+    const downloadPdfHandler = async () => {
       showTab('pdf');
       const element = m.root.querySelector('#qc-printable-report');
       if (!element) return;
 
       const filename = `RichMix_QC_Report_${film.replace(/[^a-zA-Z0-9]/g, '_')}_${dcp.eventDate || 'Date'}.pdf`;
 
-      if (window.html2pdf) {
-        ui.toast('Generating PDF report...', 'info');
+      ui.toast('Generating PDF report...', 'info');
+      if (await RMTP.loadHtml2pdf()) {
         const opt = {
           margin: [8, 8, 8, 8],
           filename: filename,

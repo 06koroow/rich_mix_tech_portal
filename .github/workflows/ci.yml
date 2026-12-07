@@ -16,10 +16,15 @@ jobs:
           node-version: 20
       - name: Syntax-check JavaScript
         run: node scripts/check-js.mjs
-      - name: Check every script in index.html exists
+      - name: Check every local script/stylesheet in index.html exists
         run: |
           missing=0
-          for f in $(grep -oE 'src="(js|data|vendor)/[^"?]+' index.html | sed 's/src="//'); do
+          for f in $(grep -oE '(src|href)="(js|data|vendor|css)/[^"?]+' index.html | sed -E 's/(src|href)="//'); do
             [ -f "$f" ] || { echo "Missing: $f"; missing=1; }
           done
           exit $missing
+      - name: Check css/tailwind.css is up to date
+        run: |
+          npm ci --ignore-scripts
+          npm run build:css
+          git diff --exit-code -- css/tailwind.css || { echo "::error::css/tailwind.css is stale. Run 'npm run build:css' and commit the result."; exit 1; }

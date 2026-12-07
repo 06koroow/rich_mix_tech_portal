@@ -533,17 +533,19 @@ RMTP.views.procedures = function (el, params) {
     m.root.querySelector('[data-save]').addEventListener('click', () => {
       const title = m.root.querySelector('#p-title').value.trim() || item.title;
       const catName = m.root.querySelector('#p-cat').value.trim() || cat.name;
-      item.title = title;
-      item.body = ta.value;
-      item.updated = new Date().toISOString();
+      // Build new objects instead of editing the cached ones in place, so the
+      // cache only changes through store.upsert (and stays in step with the DB).
+      const updatedItem = Object.assign({}, item, { title: title, body: ta.value, updated: new Date().toISOString() });
       const target = resolveCategory(catName);
       if (target.id !== cat.id) {
-        cat.items = (cat.items || []).filter((x) => x.id !== item.id);   // move across tabs
-        target.items.push(item);
-        store.upsert('procedures', target);
-        if ((cat.items ? cat.items.length : 0)) store.upsert('procedures', cat); else store.remove('procedures', cat.id);
+        const remaining = (cat.items || []).filter((x) => x.id !== item.id);   // move across tabs
+        const targetItems = (target.items || []).filter((x) => x.id !== item.id).concat(updatedItem);
+        store.upsert('procedures', Object.assign({}, target, { items: targetItems }));
+        if (remaining.length) store.upsert('procedures', Object.assign({}, cat, { items: remaining }));
+        else store.remove('procedures', cat.id);
       } else {
-        store.upsert('procedures', cat);
+        const items = (cat.items || []).map((x) => (x.id === item.id ? updatedItem : x));
+        store.upsert('procedures', Object.assign({}, cat, { items: items }));
       }
       m.close(); ui.toast('Saved', 'ok');
       location.hash = '#/procedures/' + target.id + '/' + item.id;
@@ -555,9 +557,9 @@ RMTP.views.procedures = function (el, params) {
       const ok = await ui.confirm('Delete \u201c' + item.title + '\u201d? This removes the page for everyone.',
         { title: 'Delete procedure', confirmLabel: 'Delete', danger: true });
       if (!ok) return;
-      cat.items = (cat.items || []).filter((x) => x.id !== item.id);
+      const remaining = (cat.items || []).filter((x) => x.id !== item.id);
       if (RMTP.supabase && RMTP.supabase.isConfigured() && RMTP.syncSb.deleteProcedureRow) RMTP.syncSb.deleteProcedureRow(item.id);
-      if ((cat.items ? cat.items.length : 0)) store.upsert('procedures', cat); else store.remove('procedures', cat.id);
+      if (remaining.length) store.upsert('procedures', Object.assign({}, cat, { items: remaining })); else store.remove('procedures', cat.id);
       m.close(); ui.toast('Page deleted', 'ok');
       location.hash = '#/procedures';
       RMTP.router.render();
@@ -583,9 +585,8 @@ RMTP.views.procedures = function (el, params) {
       const title = m.root.querySelector('#proc-title').value.trim();
       if (!title) { ui.toast('Give it a title first', 'danger'); return; }
       const id = store.uid('proc');
-      if (!cat.items) cat.items = [];
-      cat.items.push({ id, title, updated: '', body: '' });
-      store.upsert('procedures', cat);
+      const items = (cat.items || []).concat({ id, title, updated: '', body: '' });
+      store.upsert('procedures', Object.assign({}, cat, { items: items }));
       m.close(); ui.toast('Procedure added', 'ok');
       location.hash = '#/procedures/' + cat.id + '/' + id;
     });
@@ -680,9 +681,7 @@ RMTP.views.procedures = function (el, params) {
     }
     m.root.querySelector('[data-save]').addEventListener('click', () => {
       const newName = m.root.querySelector('#tab-name').value.trim() || cat.name;
-      cat.name = newName;
-      cat.items = itemsCopy;
-      store.upsert('procedures', cat);
+      store.upsert('procedures', Object.assign({}, cat, { name: newName, items: itemsCopy }));
       m.close();
       ui.toast('Tab and procedure order saved', 'ok');
       RMTP.views.procedures(el, params);

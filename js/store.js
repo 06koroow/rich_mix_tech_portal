@@ -285,7 +285,21 @@ RMTP.store = (function () {
   }
 
   let seq = 0;
-  function uid(prefix) { seq += 1; return (prefix || 'id') + '-' + Date.now().toString(36) + '-' + seq.toString(36); }
+  /* prefix-<time>-<random>. The time part keeps ids roughly sortable; the
+     random part (from crypto) makes two devices creating a record in the
+     same millisecond collide-proof - the old per-tab counter restarted at 1
+     in every browser, so simultaneous creates could overwrite each other. */
+  function randomPart() {
+    try {
+      if (window.crypto && typeof crypto.randomUUID === 'function') return crypto.randomUUID().replace(/-/g, '').slice(0, 12);
+      if (window.crypto && crypto.getRandomValues) {
+        const b = crypto.getRandomValues(new Uint8Array(6));
+        return Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+      }
+    } catch (e) { /* fall through */ }
+    return Math.random().toString(36).slice(2, 14);
+  }
+  function uid(prefix) { seq += 1; return (prefix || 'id') + '-' + Date.now().toString(36) + '-' + seq.toString(36) + randomPart(); }
 
   return {
     init, reset, onChange, setAdapter, clearCache,

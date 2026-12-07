@@ -165,15 +165,38 @@ RMTP.supabase = (function () {
   }
 
   /* ---- Data (tables mirror the app's collection names) ---- */
-  async function selectAll(table) {
-    return withRetry(async () => {
-      const { data, error } = await db().from(table).select('*');
+  /* Supabase caps every response (1,000 rows by default), so a plain
+     select('*') silently drops anything past the cap. Fetch in pages,
+     ordered by id so pages don't overlap, until an empty page comes back
+     (advancing by what was actually returned, in case the server's cap is
+     lower than PAGE_SIZE). `build` must return a fresh query (with any
+     filters) each time it's called. */
+  const PAGE_SIZE = 1000;
+  async function selectPaged(build) {
+    const rows = [];
+    let ordered = true;
+    let offset = 0;
+    for (let guard = 0; guard < 1000; guard++) {
+      let q = build();
+      if (ordered) q = q.order('id', { ascending: true });
+      const { data, error } = await q.range(offset, offset + PAGE_SIZE - 1);
       if (error) {
-        if (isClockSkewError(error)) throw error;
+        // A table without an "id" column: retry unordered from the start.
+        if (ordered && offset === 0 && (error.code === '42703' || /column .*id.* does not exist/i.test(error.message || ''))) {
+          ordered = false;
+          continue;
+        }
         throw error;
       }
-      return data || [];
-    });
+      const page = data || [];
+      if (!page.length) break;
+      for (let i = 0; i < page.length; i++) rows.push(page[i]);
+      offset += page.length;
+    }
+    return rows;
+  }
+  async function selectAll(table) {
+    return withRetry(() => selectPaged(() => db().from(table).select('*')));
   }
   async function upsertRow(table, row) {
     return withRetry(async () => {
@@ -230,5 +253,5 @@ RMTP.supabase = (function () {
     return { ok: true, data: data };
   }
 
-  return { isConfigured, init, getClient: db, restoreSession, signIn, signUp, signOut, currentEmail, selectAll, upsertRow, deleteRow, uploadFile, invokeFunction, isClockSkewError, withRetry };
+  return { isConfigured, init, getClient: db, restoreSession, signIn, signUp, signOut, currentEmail, selectAll, selectPaged, upsertRow, deleteRow, uploadFile, invokeFunction, isClockSkewError, withRetry };
 })();

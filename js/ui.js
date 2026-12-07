@@ -183,7 +183,14 @@ RMTP.ui = (function () {
       window.visualViewport.addEventListener('scroll', fit);
     }
 
+    // Close handlers run exactly once, however the modal is dismissed
+    // (backdrop, Escape, a data-close button, or m.close()).
+    let closed = false;
+    const closeHandlers = typeof opts.onClose === 'function' ? [opts.onClose] : [];
+    function onClose(fn) { if (typeof fn === 'function') closeHandlers.push(fn); }
     function close() {
+      if (closed) return;
+      closed = true;
       root.style.opacity = '0';
       setTimeout(() => root.remove(), 150);
       document.removeEventListener('keydown', onKey);
@@ -191,6 +198,7 @@ RMTP.ui = (function () {
         window.visualViewport.removeEventListener('resize', fit);
         window.visualViewport.removeEventListener('scroll', fit);
       }
+      closeHandlers.forEach((fn) => { try { fn(); } catch (err) { console.error(err); } });
     }
     function onKey(e) { if (e.key === 'Escape') close(); }
 
@@ -212,7 +220,7 @@ RMTP.ui = (function () {
     const firstField = root.querySelector('.field, button[data-primary]');
     if (firstField) setTimeout(() => firstField.focus(), 30);
 
-    return { root, close };
+    return { root, close, onClose };
   }
 
   /* --- Confirm dialog (Promise<boolean>) --- */
@@ -227,8 +235,10 @@ RMTP.ui = (function () {
           '<button class="btn ' + (opts.danger ? 'btn-danger' : 'btn-primary') + '" data-ok data-primary>' +
             esc(opts.confirmLabel || 'Confirm') + '</button>',
       });
-      m.root.querySelector('[data-cancel]').addEventListener('click', () => { m.close(); resolve(false); });
-      m.root.querySelector('[data-ok]').addEventListener('click', () => { m.close(); resolve(true); });
+      let answer = false;
+      m.onClose(() => resolve(answer)); // Esc / backdrop / X resolve false
+      m.root.querySelector('[data-cancel]').addEventListener('click', () => { m.close(); });
+      m.root.querySelector('[data-ok]').addEventListener('click', () => { answer = true; m.close(); });
     });
   }
 

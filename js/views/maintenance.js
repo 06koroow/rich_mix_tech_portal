@@ -869,7 +869,7 @@ RMTP.maintenance = (function () {
       ? preselectedIds.slice()
       : (initialFaultId ? [initialFaultId] : []);
 
-    const today = new Date().toISOString().slice(0, 10);
+    const today = RMTP.localDateStr();
     const initialFault = initialFaultId ? store.find('maintenance', initialFaultId) : (selectedTicketIds.length ? store.find('maintenance', selectedTicketIds[0]) : null);
     const initialSpace = initialFault ? (initialFault.space || 'The Stage') : 'The Stage';
     const initialTitle = initialFault
@@ -1690,7 +1690,7 @@ RMTP.views.maintenance = function (el, params, query) {
     const isChecked = selectedTicketIds.has(r.id);
     const maintSubsExpanded = isMaintSubsExpanded(r);
     const maintProgress = RMTP.subtasks ? RMTP.subtasks.computeProgress(r) : { list: [], total: 0, completed: 0, percent: r.status === 'Resolved' ? 100 : 0, hasSubtasks: false, overdueCount: 0 };
-    const todayStr = RMTP.localDateStr ? RMTP.localDateStr() : new Date().toISOString().slice(0, 10);
+    const todayStr = RMTP.localDateStr();
     const SUB_PRIOS = RMTP.SUBTASK_PRIORITIES || ['Urgent', 'High', 'Medium', 'Low'];
 
     const maintSubtasksHtml =

@@ -490,7 +490,7 @@ window.RMTP = window.RMTP || {};
     }
 
     function todayLocal() {
-      return RMTP.localDateStr ? RMTP.localDateStr() : new Date().toISOString().slice(0, 10);
+      return RMTP.localDateStr();
     }
 
     // If query has specific filter e.g. #/tasks?assignee=me or #/tasks?event=xyz
@@ -1452,7 +1452,7 @@ window.RMTP = window.RMTP || {};
       taggedUserNames: [],
       reportedBy: me ? auth.displayName(me) : 'Staff Tech',
       description: '',
-      dueDate: RMTP.localDateStr ? RMTP.localDateStr() : new Date().toISOString().slice(0, 10),
+      dueDate: RMTP.localDateStr(),
       dueTime: '17:00',
       subtasks: [],
       linkedScreeningId: '',

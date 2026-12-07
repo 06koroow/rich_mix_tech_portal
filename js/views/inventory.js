@@ -768,7 +768,7 @@ RMTP.views.inventory = function (el, params, query) {
           }
 
           const grpBookings = (window.RMTP && RMTP.equipmentBookings) ? RMTP.equipmentBookings.getBookingsForItem(grp.primaryItem || grp.items[0]) : [];
-          const todayStr = new Date().toISOString().slice(0, 10);
+          const todayStr = RMTP.localDateStr();
           const upcomingCount = grpBookings.filter((b) => !b.date || b.date >= todayStr).length;
 
           return '<div class="flex items-center gap-3 px-4 py-3 ' + (isSelected ? 'bg-panel2/60' : '') + '">' +
@@ -953,7 +953,7 @@ RMTP.views.inventory = function (el, params, query) {
       : '<p class="text-sm text-muted">No movements logged yet.</p>';
 
     const allBookings = (window.RMTP && RMTP.equipmentBookings) ? RMTP.equipmentBookings.getBookingsForItem(fresh) : [];
-    const todayIso = new Date().toISOString().slice(0, 10);
+    const todayIso = RMTP.localDateStr();
     const upcomingBookings = allBookings.filter((b) => !b.date || b.date >= todayIso);
     const pastBookings = allBookings.filter((b) => b.date && b.date < todayIso);
     let currentScheduleFilter = upcomingBookings.length ? 'upcoming' : 'all';
@@ -1350,7 +1350,8 @@ RMTP.views.inventory = function (el, params, query) {
   }
 
   function actor() { return auth.displayName(auth.current()) || 'Unknown'; }
-  function qtyOf(x) { return Number(x.qty) || 0; }
+  // Every line counts as at least one unit (matches the list/group totals).
+  function qtyOf(x) { return Math.max(1, Number(x.qty) || 1); }
   // An "in" line at the same place with the same tag/condition to merge into.
   function findMergeTarget(tag, location, condition, excludeId) {
     return store.all('inventory').find((x) => x.id !== excludeId && x.status === 'in' && x.tag === tag && x.location === location && x.condition === condition);

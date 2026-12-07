@@ -921,21 +921,17 @@ RMTP.syncSb = (function () {
       if (coll === 'advancing') {
         const dFrom = new Date();
         dFrom.setDate(dFrom.getDate() - 14);
-        const fromDate = dFrom.toISOString().slice(0, 10);
+        const fromDate = RMTP.localDateStr(dFrom);
         
         const dTo = new Date();
         dTo.setDate(dTo.getDate() + 120);
-        const toDate = dTo.toISOString().slice(0, 10);
+        const toDate = RMTP.localDateStr(dTo);
 
         const fetchAdv = async () => {
-          const { data, error } = await sb.getClient().from(table)
-            .select('*')
-            .gte('date', fromDate)
-            .lte('date', toDate);
-          if (error) {
-            if (sb.isClockSkewError && sb.isClockSkewError(error)) throw error;
-            throw error;
-          }
+          const build = () => sb.getClient().from(table).select('*').gte('date', fromDate).lte('date', toDate);
+          if (sb.selectPaged) return sb.selectPaged(build);   // past the 1,000-row response cap
+          const { data, error } = await build();
+          if (error) throw error;
           return data || [];
         };
 

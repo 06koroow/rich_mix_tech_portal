@@ -5365,7 +5365,7 @@ RMTP.views.advancing = function (el, params, query) {
   }
 
   function formatShiftReportEmail(ev, r) {
-    const dateStr = ev.date ? ui.formatDate(ev.date) : (r.shiftDate ? ui.formatDate(r.shiftDate) : ui.formatDate(new Date().toISOString().slice(0, 10)));
+    const dateStr = ev.date ? ui.formatDate(ev.date) : (r.shiftDate ? ui.formatDate(r.shiftDate) : ui.formatDate(RMTP.localDateStr()));
     const times = [ev.startTime, ev.finishTime].filter(Boolean).join(' \u2013 ');
     const techs = RMTP.eventTechnicians(ev).map(techLabel).filter(Boolean);
     const isCinema = isScreenSpace(ev.space);
@@ -5896,7 +5896,7 @@ RMTP.views.advancing = function (el, params, query) {
               '<button type="button" id="r-edit-recipients" class="text-xs text-accent hover:underline flex items-center gap-1">' + ui.icon('pen', 'w-3 h-3') + 'Edit recipients</button>' +
             '</div>' +
             '<div class="text-[11px] text-muted mb-1">' +
-              'Subject: <span class="font-mono text-ink font-semibold">Post Shift Report: ' + ui.esc(ev.date ? ui.formatDate(ev.date) : ui.formatDate(new Date().toISOString().slice(0, 10))) + ' ' + ui.esc(ev.name || 'Event') + '</span>' +
+              'Subject: <span class="font-mono text-ink font-semibold">Post Shift Report: ' + ui.esc(ev.date ? ui.formatDate(ev.date) : ui.formatDate(RMTP.localDateStr())) + ' ' + ui.esc(ev.name || 'Event') + '</span>' +
             '</div>' +
             '<div class="text-[11px] text-muted font-mono flex items-center gap-1.5 flex-wrap">' +
               '<span class="text-ink font-sans font-medium">To (' + defaultRecs.length + '):</span>' +
@@ -7273,7 +7273,7 @@ RMTP.views.advancing = function (el, params, query) {
         if (!kitDrawer) return;
         populateInventorySelect();
         kitDrawer.classList.remove('hidden');
-        if (kitInputDate) kitInputDate.value = m.root.querySelector('#e-date')?.value || ev.date || new Date().toISOString().slice(0, 10);
+        if (kitInputDate) kitInputDate.value = m.root.querySelector('#e-date')?.value || ev.date || RMTP.localDateStr();
         if (kitInputStart) {
           kitInputStart.value = m.root.querySelector('#e-load-in')?.value ||
             m.root.querySelector('#e-screening-starts')?.value ||
@@ -7882,7 +7882,7 @@ RMTP.views.advancing = function (el, params, query) {
               eventId: (ev && ev.id) || null,
               eventName: (ev && ev.name) || '',
               space: (ev && (ev.space || (spaceSelect && spaceSelect.value))) || 'The Stage',
-              date: (ev && ev.date) || new Date().toISOString().slice(0, 10),
+              date: (ev && ev.date) || RMTP.localDateStr(),
               notes: (ev && ev.techInfo) || ''
             });
           }

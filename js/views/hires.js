@@ -31,7 +31,7 @@ window.RMTP = window.RMTP || {};
   const STATUS_WEIGHT = { 'Open': 0, 'Awaiting Tech': 1, 'Awaiting Hires': 2, 'Answered': 3 };
 
   function todayIso() {
-    return new Date().toISOString().slice(0, 10);
+    return RMTP.localDateStr();
   }
 
   function normDate(v) {

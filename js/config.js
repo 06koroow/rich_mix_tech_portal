@@ -985,7 +985,7 @@ RMTP.subtasks = (function () {
 
   function isSubtaskOverdue(sub, todayStr) {
     if (!sub || sub.completed || !sub.dueDate) return false;
-    const today = todayStr || (RMTP.localDateStr ? RMTP.localDateStr() : new Date().toISOString().slice(0, 10));
+    const today = todayStr || (RMTP.localDateStr());
     return sub.dueDate < today;
   }
 
@@ -1009,7 +1009,7 @@ RMTP.subtasks = (function () {
       percent = 0;
     }
 
-    const today = RMTP.localDateStr ? RMTP.localDateStr() : new Date().toISOString().slice(0, 10);
+    const today = RMTP.localDateStr();
     let overdueCount = 0;
     let dueTodayCount = 0;
     let nextDeadline = '';

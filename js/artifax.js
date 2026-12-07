@@ -1289,7 +1289,7 @@ RMTP.artifax = (function () {
     const allAdv = RMTP.store.all('advancing') || [];
     const allBookings = RMTP.store.all('bookings') || [];
     const bookedEventIds = new Set(allBookings.map((b) => b && b.eventId).filter(Boolean));
-    const todayIso = new Date().toISOString().slice(0, 10);
+    const todayIso = RMTP.localDateStr();
 
     allAdv.forEach((ev) => {
       if (!ev || !ev.id || ev.deleted) return;
@@ -1856,11 +1856,7 @@ RMTP.artifax = (function () {
     const cleanup = () => {
       try { URL.revokeObjectURL(blobUrl); } catch (e) {}
     };
-    const origClose = pm.close;
-    pm.close = function () {
-      cleanup();
-      origClose();
-    };
+    pm.onClose(cleanup); // any close (Esc, backdrop, button) frees the blob
     if (closeBtn) closeBtn.addEventListener('click', () => pm.close());
     return res;
   }
@@ -2260,11 +2256,7 @@ RMTP.artifax = (function () {
         '<button type="button" data-close-diag class="btn btn-ghost text-xs">Close</button>',
     });
 
-    const origClose = m.close;
-    m.close = function () {
-      isClosed = true;
-      origClose();
-    };
+    m.onClose(() => { isClosed = true; });
 
     const renderBody = () => {
       if (isClosed) return;

@@ -1216,7 +1216,7 @@ RMTP.presets = (function () {
       eventId: null,
       eventName: '',
       space: 'The Stage',
-      date: new Date().toISOString().slice(0, 10),
+      date: RMTP.localDateStr(),
       notes: '',
       homeRun: Object.assign({}, DEFAULT_HOME_RUN),
       acts: [

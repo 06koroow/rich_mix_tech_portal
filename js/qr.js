@@ -233,9 +233,8 @@ RMTP.qr = (function () {
       }
 
       m.root.querySelector('[data-cancel]').addEventListener('click', () => finish(null));
-      // Backdrop / Esc close also resolves null — patch modal's close.
-      const origClose = m.close;
-      m.close = function () { if (!settled) { settled = true; cleanup(); } origClose(); resolve(null); };
+      // Backdrop / Esc / X close: stop the camera and resolve null.
+      m.onClose(() => finish(null));
 
       const manualInput = m.root.querySelector('#rm-manual-tag');
       const manualGo = m.root.querySelector('#rm-manual-go');
@@ -250,13 +249,17 @@ RMTP.qr = (function () {
 
       if (canScan) {
         try {
-          scanner = new window.Html5Qrcode(readerId, /* verbose */ false);
-          scanner.start(
+          const sc = new window.Html5Qrcode(readerId, /* verbose */ false);
+          scanner = sc;
+          sc.start(
             { facingMode: 'environment' },
             { fps: 10, qrbox: { width: 220, height: 220 } },
             (decodedText) => finish(decodedText),
             () => {} // per-frame decode miss — ignore
-          ).catch((err) => {
+          ).then(() => {
+            // Closed while the camera was still starting: turn it off now.
+            if (settled) sc.stop().then(() => { try { sc.clear(); } catch (e) {} }).catch(() => {});
+          }).catch((err) => {
             console.warn('[qr] camera start failed', err);
             ui.toast('Could not start camera — enter tag manually', 'danger');
           });

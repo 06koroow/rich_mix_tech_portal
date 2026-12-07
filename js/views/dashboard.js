@@ -85,7 +85,7 @@ RMTP.views.dashboard = function (el) {
 
   function inTray() {
     if (!me) return '';
-    const today = new Date().toISOString().slice(0, 10);
+    const today = RMTP.localDateStr();
     const normD = (v) => RMTP.normalizeDateStr ? RMTP.normalizeDateStr(v) : String(v || '').slice(0, 10);
     const myActiveBookings = (store.all('bookings') || [])
       .filter((b) => b && b.userId === me.id && !b.isNoTech && b.status !== 'cancelled' && b.status !== 'declined')
@@ -539,7 +539,7 @@ RMTP.views.dashboard = function (el) {
   }
 
   function todaysShifts() {
-    const today = new Date().toISOString().slice(0, 10);
+    const today = RMTP.localDateStr();
     const normD = (v) => RMTP.normalizeDateStr ? RMTP.normalizeDateStr(v) : String(v || '').slice(0, 10);
     const todayBookings = (store.all('bookings') || []).filter((b) => b && !b.isNoTech && b.status !== 'cancelled' && b.status !== 'declined' && normD(b.date) === today);
     const bookingsByEvent = new Map();

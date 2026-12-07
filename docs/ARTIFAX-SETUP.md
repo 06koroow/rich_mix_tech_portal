@@ -108,16 +108,29 @@ supabase secrets set \
 
 ## Step 5: Scheduled Pull Sync (Optional `pg_cron`)
 
-Existing `pg_cron` jobs calling `artifax-sync` with an empty POST body continue to work automatically (`action` defaults to `"sync"`):
+Since the 2026-12-07 security lockdown, `artifax-sync` rejects anonymous callers, so a cron job using the **anon/publishable key no longer works**. Scheduled calls must prove they're trusted, and may only run `sync`:
+
+1. Add an Edge Function secret `ARTIFAX_CRON_SECRET` (any long random string, e.g. from `openssl rand -hex 32`).
+2. Re-create the job sending it in an `x-cron-secret` header (the service-role key as the Bearer token also works, but a dedicated secret is easier to rotate):
 
 ```sql
+select cron.unschedule('artifax-sync');   -- if the old job exists
 select cron.schedule('artifax-sync', '*/20 * * * *', $$
   select net.http_post(
     url := 'https://xumaqyrilbmskcvpmjmk.functions.supabase.co/artifax-sync',
-    headers := jsonb_build_object('Authorization', 'Bearer <SUPABASE_ANON_OR_SERVICE_KEY>')
+    headers := jsonb_build_object(
+      'Content-Type', 'application/json',
+      -- still needed to get past the Edge gateway's JWT check; on its own
+      -- it no longer grants anything inside the function
+      'Authorization', 'Bearer <SUPABASE_ANON_KEY>',
+      'x-cron-secret', '<ARTIFAX_CRON_SECRET>'
+    ),
+    body := '{}'::jsonb
   );
 $$);
 ```
+
+Note that whatever you put in a cron job is visible to anyone with SQL access to the project.
 
 ---
 

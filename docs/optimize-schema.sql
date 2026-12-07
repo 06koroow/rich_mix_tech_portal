@@ -1,3 +1,7 @@
+-- !! SECURITY WARNING (2026-12-07): this file creates PERMISSIVE policies (some open to
+-- !! anonymous callers). Re-running it re-opens the database. After running it, ALWAYS
+-- !! re-run supabase/migrations/20261207000000_security_lockdown.sql. See docs/SECURITY.md.
+
 -- 1. Migrate legacy text 'crew' to jsonb 'technicians'
 UPDATE public.advancing 
 SET technicians = ('[{"userId":"","role":"' || crew || '"}]')::jsonb 

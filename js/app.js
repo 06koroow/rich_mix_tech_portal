@@ -343,7 +343,10 @@
     const dbVenues = RMTP.store.all('venues') || [];
 
     const existingVenuesMap = new Map(dbVenues.map(v => [(v.name || v.id || '').trim(), v]));
-    defaultSpaces.forEach(name => {
+    // Backfilling writes to Supabase, which rejects it before sign-in. Only do it for a
+    // signed-in user; syncSpaces runs again after sign-in once real venues have loaded.
+    const canWrite = !!(RMTP.auth && RMTP.auth.current && RMTP.auth.current());
+    if (canWrite) defaultSpaces.forEach(name => {
       if (!deletedSpaces.has(name) && !existingVenuesMap.has(name)) {
         const seedTpl = (RMTP.seed?.venues || []).find(sv => sv.name === name || sv.id === name);
         const venueRecord = seedTpl ? JSON.parse(JSON.stringify(seedTpl)) : {
@@ -370,7 +373,7 @@
     });
 
     const allVenues = RMTP.store.all('venues') || [];
-    allVenues.forEach(v => {
+    if (canWrite) allVenues.forEach(v => {
       if (!v.crewDisciplines || !Array.isArray(v.crewDisciplines) || v.crewDisciplines.length === 0) {
         const specs = RMTP.getSpaceCrewSpecs(v.name || v.id);
         v.crewDisciplines = specs.disciplines.map(d => ({ ...d }));

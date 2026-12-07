@@ -1,5 +1,6 @@
 // ============================================================
 //  send-shift-report — emails an end-of-shift report via Resend
+//  DEPLOYED ON SUPABASE AS "Email-Handler" (the client calls that name).
 // ------------------------------------------------------------
 //  Security (2026-12-07):
 //   * Caller must be a signed-in, APPROVED (status = 'active')
@@ -152,16 +153,18 @@ serve(async (req) => {
       </div>
     `;
 
+    // No provider configured: report failure (503) so the client falls back
+    // to "Open in Email App" instead of believing the report was sent.
     if (!RESEND_API_KEY) {
-      console.warn("RESEND_API_KEY secret not configured. Email payload logged:", { to: recipients, subject });
+      console.warn("RESEND_API_KEY secret not configured. Email NOT sent:", { to: recipients, subject });
       return json({
-        ok: true,
+        ok: false,
         mode: "logged",
-        message: "Email received but RESEND_API_KEY is not configured on Supabase.",
+        error: "Email not sent: RESEND_API_KEY is not configured on Supabase.",
         recipients,
         rejected,
         subject,
-      });
+      }, 503);
     }
 
     const res = await fetch("https://api.resend.com/emails", {

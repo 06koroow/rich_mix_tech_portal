@@ -125,6 +125,10 @@ RMTP.ui = (function () {
      opts: { title, body (html string), footer (html string or array), actions (html string or array), size, locked } 
      Also supports modal(title, bodyHtml, options/footer)
      Returns { root, close }. Caller queries root for its own fields/buttons. */
+  // Open dialogs, oldest first. Only the top one reacts to Esc / Tab.
+  const openModals = [];
+  const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
   function modal(opts, maybeBody, maybeFooter) {
     if (typeof opts === 'string') {
       opts = Object.assign(
@@ -159,7 +163,7 @@ RMTP.ui = (function () {
     root.className = 'fixed inset-x-0 top-0 z-40 flex items-end md:items-center justify-center p-0 md:p-4';
     root.innerHTML =
       '<div class="absolute inset-0 bg-black/60" data-backdrop></div>' +
-      '<div class="modal-in panel relative w-full ' + (opts.size || 'md:max-w-lg') +
+      '<div role="dialog" aria-modal="true" class="modal-in panel relative w-full ' + (opts.size || 'md:max-w-lg') +
         ' md:rounded-2xl rounded-t-2xl rounded-b-none max-h-[92vh] md:max-h-[90vh] flex flex-col shadow-2xl">' +
         '<div class="w-10 h-1 rounded-full bg-line/80 mx-auto mt-2.5 -mb-1 md:hidden shrink-0"></div>' +
         '<div class="flex items-center justify-between px-4 sm:px-5 py-3 sm:py-4 border-b border-line shrink-0 gap-2">' +
@@ -170,6 +174,12 @@ RMTP.ui = (function () {
         (footerHtml ? '<div class="px-4 sm:px-5 py-3 sm:py-4 border-t border-line flex flex-wrap justify-end gap-2 shrink-0">' + footerHtml + '</div>' : '') +
       '</div>';
     layer.appendChild(root);
+    const panel = root.querySelector('[role="dialog"]');
+    const titleEl = panel.querySelector('h3');
+    if (titleEl) { titleEl.id = 'modal-title-' + (openModals.length + 1) + '-' + Date.now().toString(36); panel.setAttribute('aria-labelledby', titleEl.id); }
+    const opener = document.activeElement;
+    const entry = { root };
+    openModals.push(entry);
 
     // Size the container to the visible viewport (excludes keyboard + browser UI).
     function fit() {
@@ -194,17 +204,40 @@ RMTP.ui = (function () {
       root.style.opacity = '0';
       setTimeout(() => root.remove(), 150);
       document.removeEventListener('keydown', onKey);
+      const i = openModals.indexOf(entry);
+      const wasTop = i === openModals.length - 1;
+      if (i > -1) openModals.splice(i, 1);
+      // Hand focus back to whatever opened this dialog.
+      if (wasTop && opener && opener.isConnected && typeof opener.focus === 'function') {
+        try { opener.focus({ preventScroll: true }); } catch (e) {}
+      }
       if (window.visualViewport) {
         window.visualViewport.removeEventListener('resize', fit);
         window.visualViewport.removeEventListener('scroll', fit);
       }
       closeHandlers.forEach((fn) => { try { fn(); } catch (err) { console.error(err); } });
     }
-    function onKey(e) { if (e.key === 'Escape') close(); }
+    function onKey(e) {
+      if (openModals[openModals.length - 1] !== entry) return; // a dialog on top of this one handles it
+      if (e.key === 'Escape') {
+        if (opts.locked || e.defaultPrevented) return; // e.g. a dropdown inside already handled it
+        e.stopPropagation();
+        close();
+      } else if (e.key === 'Tab') {
+        // Keep keyboard focus inside the dialog.
+        const items = Array.from(panel.querySelectorAll(FOCUSABLE)).filter((el) => el.offsetParent !== null || el === document.activeElement);
+        if (!items.length) { e.preventDefault(); return; }
+        const first = items[0], last = items[items.length - 1];
+        const active = document.activeElement;
+        if (!panel.contains(active)) { e.preventDefault(); first.focus(); }
+        else if (e.shiftKey && active === first) { e.preventDefault(); last.focus(); }
+        else if (!e.shiftKey && active === last) { e.preventDefault(); first.focus(); }
+      }
+    }
 
+    document.addEventListener('keydown', onKey);
     if (!opts.locked) {
       root.querySelector('[data-backdrop]').addEventListener('click', close);
-      document.addEventListener('keydown', onKey);
     }
     root.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', close));
 

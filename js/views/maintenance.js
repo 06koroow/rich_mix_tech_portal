@@ -470,7 +470,8 @@ RMTP.maintenance = (function () {
           if (e.key === 'Enter') {
             e.preventDefault();
             setLinked(resolveTag(tagIn.value));
-          } else if (e.key === 'Escape') {
+          } else if (e.key === 'Escape' && !sugBox.classList.contains('hidden')) {
+            e.stopPropagation(); // close the suggestions, not the whole dialog
             sugBox.classList.add('hidden');
           }
         });

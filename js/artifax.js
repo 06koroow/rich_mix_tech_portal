@@ -1992,7 +1992,7 @@ RMTP.artifax = (function () {
     const opts = options || {};
     const ui = RMTP.ui;
     if (!ev || !isArtifaxEvent(ev)) return { ok: false, skipped: true, reason: 'not_artifax_event' };
-    if (typeof window === 'undefined' || typeof window.html2pdf !== 'function') {
+    if (typeof window === 'undefined' || !(await RMTP.loadHtml2pdf())) {
       if (!opts.silent && ui) ui.toast('PDF generator library is not loaded.', 'danger');
       return { ok: false, error: 'html2pdf unavailable' };
     }

@@ -114,6 +114,16 @@ broken file shows up as a red cross on the PR before it can go live.
 When you change a script, bump its `?v=` number in `index.html` so browsers fetch
 the new copy.
 
+**Styling:** Tailwind is prebuilt into `css/tailwind.css` (config in
+`tailwind.config.cjs`). If you add or change Tailwind classes in any JS/HTML,
+run `npm install` once, then `npm run build:css`, commit the updated
+`css/tailwind.css`, and bump its `?v=` in `index.html`. CI fails the PR if you
+forget the rebuild.
+
+**Third-party libraries** live in `vendor/` at pinned versions (supabase-js
+2.120.0, html2pdf 0.10.1, QR libs), so an upstream release can't change the
+live site. html2pdf is loaded only when a PDF is generated.
+
 Local preview: `npm run dev` then open http://localhost:3000.
 
 **Roles follow position.** Technical Managers and Senior Techs are automatically

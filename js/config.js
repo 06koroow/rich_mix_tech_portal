@@ -1151,3 +1151,22 @@ RMTP.subtasks = (function () {
 })();
 
 
+
+// Load the 900KB PDF library only when a PDF is actually generated.
+// Resolves to window.html2pdf, or null if it can't be loaded.
+RMTP.loadHtml2pdf = (function () {
+  let pending = null;
+  return function () {
+    if (typeof window.html2pdf === 'function') return Promise.resolve(window.html2pdf);
+    if (!pending) {
+      pending = new Promise((resolve) => {
+        const s = document.createElement('script');
+        s.src = 'vendor/html2pdf-0.10.1.bundle.min.js';
+        s.onload = () => resolve(typeof window.html2pdf === 'function' ? window.html2pdf : null);
+        s.onerror = () => { pending = null; resolve(null); };
+        document.head.appendChild(s);
+      });
+    }
+    return pending;
+  };
+})();

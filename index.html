@@ -11,46 +11,14 @@
   <link rel="icon" type="image/jpeg" href="assets/rm-logo.jpg" />
   <link rel="apple-touch-icon" href="assets/rm-logo.jpg" />
 
-  <!-- Tailwind (Play CDN). No build step required to start.
-       For production, swap this for the Tailwind CLI build — see README. -->
-  <script src="https://cdn.tailwindcss.com"></script>
-  <script>
-    // Single source of truth for theming lives in css/app.css (:root variables).
-    // Tailwind colours below point at those variables, so re-skinning the whole
-    // portal is a matter of editing the hex values in one place.
-    tailwind.config = {
-      theme: {
-        extend: {
-          colors: {
-            bg:        'var(--bg)',
-            panel:     'var(--panel)',
-            panel2:    'var(--panel-2)',
-            line:      'var(--line)',
-            ink:       'var(--ink)',
-            muted:     'var(--muted)',
-            accent:    'var(--accent)',
-            'accent-ink': 'var(--accent-ink)',
-            ok:        'var(--ok)',
-            info:      'var(--info)',
-            danger:    'var(--danger)',
-          },
-          fontFamily: {
-            display: ['"Space Grotesk"', 'system-ui', 'sans-serif'],
-            sans:    ['"IBM Plex Sans"', 'system-ui', 'sans-serif'],
-            mono:    ['"IBM Plex Mono"', 'ui-monospace', 'monospace'],
-          },
-          borderRadius: { xl2: '1rem' },
-        },
-      },
-    };
-  </script>
-
   <!-- Fonts -->
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
 
   <link rel="stylesheet" href="css/app.css?v=1789650200000" />
+  <!-- Tailwind, prebuilt by `npm run build:css` (after app.css, matching the old Play CDN order) -->
+  <link rel="stylesheet" href="css/tailwind.css?v=1796645469000" />
 </head>
 <body class="bg-bg text-ink font-sans antialiased">
 
@@ -71,7 +39,7 @@
        data, then shared UI, then views (which register themselves),
        then the router, then the bootstrap.
        ============================================================ -->
-  <script src="js/config.js?v=1796644504000"></script>
+  <script src="js/config.js?v=1796645469000"></script>
   <script src="data/seed.js"></script>
   <script src="js/store.js?v=1796644504000"></script>
   <script src="js/ui.js?v=1796644504000"></script>
@@ -79,16 +47,15 @@
   <script src="js/files.js?v=1789652000000"></script>
 
   <!-- Supabase backend (opt-in). Inert until js/supabase-config.js has a url. -->
-  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="vendor/supabase-js-2.120.0.min.js"></script>
   <script src="js/supabase-config.js?v=1789649800000"></script>
   <script src="js/supabase.js?v=1796644504000"></script>
   <script src="js/sync-supabase.js?v=1796644504000"></script>
-  <script src="js/artifax.js?v=1796644504000"></script>
+  <script src="js/artifax.js?v=1796645469000"></script>
 
   <!-- Vendored QR & Document libraries (no build step) -->
   <script src="vendor/qrcode-generator.js"></script>
   <script src="vendor/html5-qrcode.min.js"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
   <script src="js/qr.js?v=1796644504000"></script>
   <script src="js/dmx.js?v=1789649500000"></script>
 
@@ -99,7 +66,7 @@
   <script src="js/views/users.js?v=1796639197000"></script>
   <script src="js/views/presets.js?v=1796644504000"></script>
   <script src="js/views/advancing.js?v=1796644504000"></script>
-  <script src="js/views/dcp.js?v=1789655100000"></script>
+  <script src="js/views/dcp.js?v=1796645469000"></script>
   <script src="js/views/tasks.js?v=1796644504000"></script>
   <script src="js/views/hires.js?v=1796644504000"></script>
   <script src="js/views/rota.js?v=1789655200000"></script>

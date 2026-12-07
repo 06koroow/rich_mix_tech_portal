@@ -124,6 +124,12 @@ forget the rebuild.
 2.120.0, html2pdf 0.10.1, QR libs), so an upstream release can't change the
 live site. html2pdf is loaded only when a PDF is generated.
 
+**Email:** notifications are sent from the portal Gmail via the `Email-Handler`
+Edge Function. Setup and the full list of emails: `docs/EMAIL-SETUP.md`.
+
+**Tests:** `npm test` runs the unit tests in `tests/` (needs Node 20+). CI runs
+them on every pull request.
+
 Local preview: `npm run dev` then open http://localhost:3000.
 
 **Roles follow position.** Technical Managers and Senior Techs are automatically

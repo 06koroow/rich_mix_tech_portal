@@ -546,7 +546,7 @@ RMTP.views.inventory = function (el, params, query) {
     items.forEach((item) => {
       const fresh = store.find('inventory', item.id);
       if (!fresh) return;
-      const target = findMergeTarget(fresh.tag, homeLoc, fresh.condition, fresh.id);
+      const target = findMergeTarget(fresh, homeLoc);
       if (target) {
         store.upsert('inventory', Object.assign({}, target, {
           qty: qtyOf(target) + qtyOf(fresh),
@@ -1353,8 +1353,9 @@ RMTP.views.inventory = function (el, params, query) {
   // Every line counts as at least one unit (matches the list/group totals).
   function qtyOf(x) { return Math.max(1, Number(x.qty) || 1); }
   // An "in" line at the same place with the same tag/condition to merge into.
-  function findMergeTarget(tag, location, condition, excludeId) {
-    return store.all('inventory').find((x) => x.id !== excludeId && x.status === 'in' && x.tag === tag && x.location === location && x.condition === condition);
+  function findMergeTarget(item, location) {
+    const faults = RMTP.invMerge.openFaultItemIds(store.all('maintenance'));
+    return RMTP.invMerge.findMergeTarget(store.all('inventory'), item, location, faults);
   }
 
   /* ---- Move Group (quantity-aware; splits across lines if needed; flagged=Store only) ---- */
@@ -1411,7 +1412,7 @@ RMTP.views.inventory = function (el, params, query) {
   function moveQty(item, qty, toLocation) {
     qty = Math.max(1, Math.min(qty, qtyOf(item) || 1));
     const at = new Date().toISOString(), by = actor();
-    const target = findMergeTarget(item.tag, toLocation, item.condition, item.id);
+    const target = findMergeTarget(item, toLocation);
     if (qty >= qtyOf(item)) {
       // whole line moves — merge into destination if one exists, else relocate
       if (target) {
@@ -1886,7 +1887,7 @@ RMTP.views.inventory = function (el, params, query) {
     if (!ok) return;
 
     items.forEach((item) => {
-      const target = findMergeTarget(item.tag, item.location, item.condition, item.id);
+      const target = findMergeTarget(item, item.location);
       if (target) {
         store.upsert('inventory', Object.assign({}, target, { qty: qtyOf(target) + qtyOf(item), movements: (target.movements || []).concat({ from: item.location || '', to: item.location || '', at: new Date().toISOString(), by: actor(), note: 'Signed in ' + qtyOf(item) }) }));
         store.remove('inventory', item.id);

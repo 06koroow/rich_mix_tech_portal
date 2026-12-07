@@ -8147,9 +8147,11 @@ RMTP.views.rota = (function () {
         return wrap;
       }
 
-      async function generatePdfFile(rows) {
-        if (!window.html2pdf) {
-          ui.toast('PDF generator library is still loading — please try again in a moment.', 'danger');
+      // asData: return { filename, dataUri } for emailing instead of downloading.
+      async function generatePdfFile(rows, asData) {
+        const html2pdf = RMTP.loadHtml2pdf ? await RMTP.loadHtml2pdf() : window.html2pdf;
+        if (!html2pdf) {
+          ui.toast('Could not load the PDF generator — check your connection and try again.', 'danger');
           return null;
         }
         const filename = `Rich-Mix-Rota-${startDate}-to-${endDate}.pdf`;
@@ -8159,14 +8161,16 @@ RMTP.views.rota = (function () {
         host.appendChild(printNode);
         document.body.appendChild(host);
         try {
-          await window.html2pdf().set({
+          const worker = html2pdf().set({
             margin: [8, 8, 10, 8],
             filename: filename,
             image: { type: 'jpeg', quality: 0.96 },
             html2canvas: { scale: 2, useCORS: true, backgroundColor: '#ffffff' },
             jsPDF: { unit: 'mm', format: 'a4', orientation: 'landscape' },
             pagebreak: { mode: ['avoid-all', 'css', 'legacy'] },
-          }).from(printNode).save();
+          }).from(printNode);
+          if (asData) return { filename, dataUri: await worker.outputPdf('datauristring') };
+          await worker.save();
           return filename;
         } finally {
           document.body.removeChild(host);
@@ -8223,7 +8227,7 @@ RMTP.views.rota = (function () {
           '<button type="button" id="pdf-rota-copy-emails" class="btn btn-ghost border border-line text-xs mr-auto flex items-center gap-1.5">' + ui.icon('copy', 'w-3.5 h-3.5') + '<span>Copy Emails</span></button>' +
           '<button type="button" class="btn btn-ghost text-xs" data-close>Close</button>' +
           '<button type="button" id="pdf-rota-download-only" class="btn btn-ghost border border-line text-xs font-semibold flex items-center gap-1.5">' + ui.icon('download', 'w-3.5 h-3.5') + '<span>Download PDF Only</span></button>' +
-          '<button type="button" id="pdf-rota-send" class="btn btn-primary text-xs font-semibold flex items-center gap-1.5" data-primary>' + ui.icon('mail', 'w-3.5 h-3.5') + '<span>Download PDF &amp; Draft Email</span></button>',
+          '<button type="button" id="pdf-rota-send" class="btn btn-primary text-xs font-semibold flex items-center gap-1.5" data-primary>' + ui.icon('mail', 'w-3.5 h-3.5') + '<span>Email PDF to Techs</span></button>',
       });
 
       function renderPdfModalBody() {
@@ -8419,19 +8423,47 @@ RMTP.views.rota = (function () {
         const btn = m.root.querySelector('#pdf-rota-send');
         if (btn) btn.disabled = true;
         try {
+          if (!emails.length) {
+            const filename = await generatePdfFile(rows);
+            if (filename) ui.toast(`Downloaded ${filename} (no technician emails on file to send to)`, 'info');
+            return;
+          }
+          // 1. Send from the portal Gmail with the PDF attached (BCC, so techs
+          //    don't see each other's addresses).
+          if (RMTP.email && RMTP.email.available()) {
+            const pdf = await generatePdfFile(rows, true);
+            if (!pdf) return;
+            const rangeLabel = `${formatPdfDate(startDate)} – ${formatPdfDate(endDate)}`;
+            if (btn) btn.innerHTML = 'Sending\u2026';
+            const res = await RMTP.email.notify({
+              type: 'rota',
+              to: emails,
+              includeSelf: true,
+              bcc: true,
+              subject: `Rich Mix Technical Rota (${rangeLabel})`,
+              heading: 'Technical rota: ' + rangeLabel,
+              intro: `Attached is the latest technical rota for ${rangeLabel} (${rows.length} booked ${rows.length === 1 ? 'shift' : 'shifts'}). Please check your shifts and reply if anything's wrong or you need a swap.`,
+              fields: [['Sent by', me ? auth.displayName(me) : 'Rich Mix Technical Team']],
+              linkPath: '#/rota',
+              linkLabel: 'Open the rota',
+              attachment: { filename: pdf.filename, contentBase64: pdf.dataUri },
+            });
+            if (res.ok) {
+              ui.toast(`Rota emailed to ${emails.length} tech${emails.length === 1 ? '' : 's'}` + (res.rejected && res.rejected.length ? ` (${res.rejected.length} skipped)` : ''), 'ok');
+              return;
+            }
+            ui.toast('Couldn\u2019t send from the portal (' + (res.error || 'email error') + ') \u2014 opening an email draft instead.', 'info');
+          }
+          // 2. Fallback: download + open a draft in the user's own email app.
           const filename = await generatePdfFile(rows);
           if (!filename) return;
-          if (emails.length) {
-            launchEmailDraft(emails, filename, rows);
-            ui.toast(`Downloaded ${filename} & opened email draft for ${emails.length} tech${emails.length === 1 ? '' : 's'}`, 'ok');
-          } else {
-            ui.toast(`Downloaded ${filename} (no technician emails on file to draft)`, 'info');
-          }
+          launchEmailDraft(emails, filename, rows);
+          ui.toast(`Downloaded ${filename} & opened email draft for ${emails.length} tech${emails.length === 1 ? '' : 's'}`, 'ok');
         } catch (err) {
           console.error('[rota] PDF export error', err);
           ui.toast('Could not generate PDF rota. Please try again.', 'danger');
         } finally {
-          if (btn) btn.disabled = false;
+          if (btn) { btn.disabled = false; btn.innerHTML = ui.icon('mail', 'w-3.5 h-3.5') + '<span>Email PDF to Techs</span>'; }
         }
       });
     }

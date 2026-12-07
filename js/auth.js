@@ -484,6 +484,21 @@ RMTP.auth = (function () {
       const roles = rolesForPosition(u.position, u.trainer);
       RMTP.store.upsert('users', Object.assign({}, u, { status: 'active' }, roles));
       refreshShell();
+      // Tell them they're in. Short delay so the approval reaches Supabase
+      // first (the email function only writes to approved accounts).
+      if (u.status === 'pending' && u.email && RMTP.email) {
+        setTimeout(() => {
+          RMTP.email.notify({
+            to: [u.email],
+            subject: 'Your Rich Mix Tech Portal account is approved',
+            heading: 'Welcome to the Rich Mix Tech Portal',
+            intro: 'Hi ' + (u.firstName || 'there') + ', ' + displayName(current()) + ' has approved your account. Sign in with the email and password you registered with.',
+            fields: [['Email', u.email], ['Position', u.position || '']],
+            linkPath: '#/',
+            linkLabel: 'Open the portal',
+          });
+        }, 1500);
+      }
     }
   }
   function rejectUser(id) {
@@ -616,6 +631,8 @@ RMTP.auth = (function () {
                 }
               } else {
                 ui.toast('Signed in, but there\u2019s no active Tech Portal account for this email yet \u2014 an admin needs to approve you', 'info');
+                // Remind the admins (the server sends this at most once a week per person).
+                if (RMTP.email) RMTP.email.requestAccessNotice();
               }
             } catch (err) {
               console.error('[auth] sign in error', err);
@@ -669,6 +686,9 @@ RMTP.auth = (function () {
               firstName: data.firstName, lastName: data.lastName, position: data.position,
             });
             if (!res.ok) { ui.toast(res.message || 'Could not create the account', 'danger'); return; }
+            // Let the admins know (works now if sign-up gave us a session;
+            // otherwise it's sent on their first sign-in, see below).
+            if (RMTP.email) RMTP.email.requestAccessNotice();
             mode = 'signin'; draw(); ui.toast('Request sent \u2014 confirm your email, then an admin will approve your account', 'ok');
             return;
           }

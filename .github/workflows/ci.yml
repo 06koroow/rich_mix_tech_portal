@@ -16,6 +16,8 @@ jobs:
           node-version: 20
       - name: Syntax-check JavaScript
         run: node scripts/check-js.mjs
+      - name: Unit tests
+        run: node --test tests/
       - name: Check every local script/stylesheet in index.html exists
         run: |
           missing=0

@@ -24,7 +24,7 @@ Checked against the live project on 2026-12-07 with only the public key:
   - `techfiles` bucket: upload / replace / delete / list for active users only
 - Edge functions now verify the caller's session against `public.users` (`status = 'active'`):
   - `artifax-sync`: all actions need an active user; `sync` and `discover_schema` need admin / Technical Manager / Senior Tech. pg_cron may still run `sync` using `ARTIFAX_CRON_SECRET` (see ARTIFAX-SETUP.md Step 5).
-  - `send-shift-report`: escapes everything, ignores client HTML, and only sends to active portal users' emails or domains in `ALLOWED_RECIPIENT_DOMAINS` (default `richmix.org.uk`); others are skipped and returned in `rejected`.
+  - `send-shift-report` (deployed on Supabase as **`Email-Handler`**, the name the app calls; needs `SMTP_USER` + `SMTP_PASS` (Gmail app password) or `RESEND_API_KEY` to actually send, otherwise it returns 503 and the app falls back to "Open in Email App"): escapes everything, ignores client HTML, and only sends to active portal users' emails or domains in `ALLOWED_RECIPIENT_DOMAINS` (default `richmix.org.uk`); others are skipped and returned in `rejected`.
 - Client: sign-up passes name/position as metadata instead of inserting the row itself; trainers no longer see "Sign off" on their own sheet.
 
 ## Apply — in this order

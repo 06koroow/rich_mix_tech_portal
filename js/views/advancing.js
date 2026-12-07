@@ -5434,7 +5434,8 @@ RMTP.views.advancing = function (el, params, query) {
     let edgeOk = false;
     if (RMTP.supabase && RMTP.supabase.isConfigured()) {
       try {
-        const res = await RMTP.supabase.invokeFunction('send-shift-report', {
+        // Deployed on Supabase as "Email-Handler" (source: supabase/functions/send-shift-report).
+        const res = await RMTP.supabase.invokeFunction('Email-Handler', {
           to: recipients,
           subject: subject,
           body: plain,
@@ -5444,9 +5445,13 @@ RMTP.views.advancing = function (el, params, query) {
             submittedAt: r.submittedAt || new Date().toISOString()
           })
         });
-        if (res && res.ok) edgeOk = true;
+        // Only count it as sent if the function says it actually sent it
+        // (not just "logged" because no email provider is configured).
+        const d = res && res.data;
+        if (res && res.ok && d && d.ok !== false && d.mode !== 'logged') edgeOk = true;
+        else console.warn('[email] Email-Handler did not send; mailto fallback ready', (res && (res.message || (d && (d.error || d.message)))) || '');
       } catch (e) {
-        console.warn('[email] Supabase send-shift-report function unreachable, mailto fallback ready', e);
+        console.warn('[email] Email-Handler function unreachable, mailto fallback ready', e);
       }
     }
 

@@ -1182,16 +1182,17 @@ RMTP.syncSb = (function () {
     if (pullInFlight) return pullInFlight;
     pullInFlight = (async () => {
       try {
-        // Hydrate DB-persisted Artifax suppression list & DCP tracker dismissals BEFORE pulling
-        // so suppressed/dismissed rows are filtered immediately on first load.
-        if (RMTP.artifax && typeof RMTP.artifax.hydrateFromDb === 'function') {
-          await RMTP.artifax.hydrateFromDb().catch(() => {});
-        }
-        if (RMTP.dcpEngine && typeof RMTP.dcpEngine.hydrateDismissalsFromDb === 'function') {
-          await RMTP.dcpEngine.hydrateDismissalsFromDb().catch(() => {});
-        }
+        // The Artifax suppression list and DCP dismissals must be loaded before
+        // advancing/dcps are pulled (so hidden rows stay hidden), but nothing
+        // else depends on them — so start everything at once and only make
+        // those two collections wait.
+        const afxReady = (RMTP.artifax && typeof RMTP.artifax.hydrateFromDb === 'function')
+          ? RMTP.artifax.hydrateFromDb().catch(() => {}) : Promise.resolve();
+        const dcpReady = (RMTP.dcpEngine && typeof RMTP.dcpEngine.hydrateDismissalsFromDb === 'function')
+          ? RMTP.dcpEngine.hydrateDismissalsFromDb().catch(() => {}) : Promise.resolve();
+        const gate = { advancing: afxReady, dcps: dcpReady };
         await Promise.allSettled([
-          ...COLLS.map((c) => pullCollection(c)),
+          ...COLLS.map((c) => gate[c] ? gate[c].then(() => pullCollection(c)) : pullCollection(c)),
           (RMTP.auth && typeof RMTP.auth.pullTechTags === 'function')
             ? RMTP.auth.pullTechTags().catch(() => {})
             : Promise.resolve(),
@@ -1634,8 +1635,31 @@ RMTP.syncSb = (function () {
     }
   }
 
+  // Pull everything in the background, then re-render the current view in
+  // place. Waits until the user isn't typing in the page or using a modal,
+  // so a refresh never wipes a half-filled form.
+  function refreshInBackground(after) {
+    return pull().then(() => {
+      if (typeof after === 'function' && after() === false) return;
+      const busy = () => {
+        const a = document.activeElement;
+        const typing = a && a.closest && a.closest('#content') && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName);
+        return typing || !!document.querySelector('#modal-layer > *');
+      };
+      const rerender = () => {
+        if (RMTP.shell && typeof RMTP.shell.syncSpaces === 'function') RMTP.shell.syncSpaces();
+        if (RMTP.shell && typeof RMTP.shell.refreshIdentity === 'function') RMTP.shell.refreshIdentity();
+        RMTP._isSoftRender = true;
+        try { RMTP.router.render(); } finally { RMTP._isSoftRender = false; }
+      };
+      if (!busy()) return rerender();
+      const t = setInterval(() => { if (!busy()) { clearInterval(t); rerender(); } }, 1000);
+    }).catch((e) => console.warn('[syncSb] background refresh failed', e));
+  }
+
   return {
-    pull, pullAll: pull, pullCollection, wire, verifySync,
+    refreshInBackground,
+    COLLS, pull, pullAll: pull, pullCollection, wire, verifySync,
     pullRoleViews, startRoleViewsLiveSync,
     upsertAvailabilityBatch, deleteAvailabilityBatch,
     getAppSetting, setAppSetting,

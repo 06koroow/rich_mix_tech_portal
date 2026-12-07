@@ -491,7 +491,11 @@ RMTP.auth = (function () {
     RMTP.store.remove('users', id);
   }
   async function signOut() {
-    if (sbActive()) { try { await RMTP.supabase.signOut(); } catch (e) { /* ignore */ } }
+    if (sbActive()) {
+      try { await RMTP.supabase.signOut(); } catch (e) { /* ignore */ }
+      // Don't leave the previous user's data cached on a shared machine.
+      if (RMTP.syncSb && RMTP.syncSb.COLLS) RMTP.store.clearCollections(RMTP.syncSb.COLLS);
+    }
     setCurrent(null); refreshShell(); showLogin();
   }
 
@@ -607,15 +611,8 @@ RMTP.auth = (function () {
                 RMTP.router.render();
                 ui.toast('Signed in', 'ok');
                 // Hydrate all authenticated collections in parallel now that RLS session is active
-                if (RMTP.syncSb && typeof RMTP.syncSb.pullAll === 'function') {
-                  RMTP.syncSb.pullAll().then(() => {
-                    if (RMTP.shell && typeof RMTP.shell.syncSpaces === 'function') RMTP.shell.syncSpaces();
-                    refreshShell();
-                    if (RMTP.router && typeof RMTP.router.render === 'function') {
-                      RMTP._isSoftRender = true;
-                      try { RMTP.router.render(); } finally { RMTP._isSoftRender = false; }
-                    }
-                  }).catch(() => {});
+                if (RMTP.syncSb && typeof RMTP.syncSb.refreshInBackground === 'function') {
+                  RMTP.syncSb.refreshInBackground();
                 }
               } else {
                 ui.toast('Signed in, but there\u2019s no active Tech Portal account for this email yet \u2014 an admin needs to approve you', 'info');

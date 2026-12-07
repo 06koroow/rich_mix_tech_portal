@@ -424,8 +424,17 @@
         RMTP.supabase.init();
         const email = await RMTP.supabase.restoreSession();   // existing session?
         RMTP.syncSb.wire();                                   // push local changes back
-        if (email) {
-          await RMTP.syncSb.pullAll();                        // hydrate cache from Supabase in parallel
+        if (email && RMTP.auth.signInEmail(email)) {
+          // Returning user with data cached on this device: show it now and
+          // refresh from Supabase in the background (same as a fresh sign-in).
+          if (RMTP.syncSb.startRoleViewsLiveSync) RMTP.syncSb.startRoleViewsLiveSync();
+          RMTP.syncSb.refreshInBackground(() => {
+            // Re-check once fresh data is in: the account may have been deactivated.
+            if (!RMTP.auth.signInEmail(email)) { RMTP.auth.setCurrent(null); RMTP.auth.showLogin(); return false; }
+          });
+        } else if (email) {
+          // Nothing usable cached (first visit on this device): wait for the data.
+          await RMTP.syncSb.pullAll();
           if (RMTP.syncSb.startRoleViewsLiveSync) {
             RMTP.syncSb.startRoleViewsLiveSync();             // realtime + fallback sync for user views
           }

@@ -39,6 +39,11 @@ RMTP.store = (function () {
 
   function setAdapter(a) { adapter = a; cache = Object.create(null); }
   function clearCache() { cache = Object.create(null); }
+  // Drop cached copies of server data (used on sign-out so the next person
+  // on a shared machine doesn't see the previous user's data).
+  function clearCollections(names) {
+    names.forEach((n) => { delete cache[n]; try { adapter.remove(key(n)); } catch (e) {} });
+  }
 
   function isQuotaError(e) {
     if (!e) return false;
@@ -302,7 +307,7 @@ RMTP.store = (function () {
   function uid(prefix) { seq += 1; return (prefix || 'id') + '-' + Date.now().toString(36) + '-' + seq.toString(36) + randomPart(); }
 
   return {
-    init, reset, onChange, setAdapter, clearCache,
+    init, reset, onChange, setAdapter, clearCache, clearCollections,
     read, write, readRaw, writeRaw, removeRaw, rawKeys,
     all, find, get, upsert, remove, uid,
     getDeleted, markDeleted, unmarkDeleted, isDeleted,

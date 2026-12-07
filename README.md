@@ -81,7 +81,6 @@ rich-mix-tech-portal/
 │   └── seed.js         First-run starter content (procedures, inventory, users…).
 ├── docs/
 │   ├── BACKEND.md      Backend review, refactor seams & M365 options.
-│   ├── SHAREPOINT-SETUP.md   Wire the app to SharePoint (Microsoft 365).
 │   ├── SUPABASE-SETUP.md     Wire the app to Supabase (self-serve, no admin).
 │   └── supabase-setup.sql    Paste-and-run schema + seed + RLS for Supabase.
 └── assets/
@@ -97,21 +96,25 @@ in the dashboard in-tray and on the Users page). Passwords are a non-cryptograph
 digest in localStorage — a stand-in so the flow is real; swap for Entra ID /
 Supabase Auth (see `docs/BACKEND.md`). Demo login: `alex@richmix.local` / `demo1234`.
 
-### Backends (both optional, both dormant by default)
+### Backend
 
-The app runs on `localStorage` out of the box. Two backend layers are wired in and
-switched **off** until you fill in their config, so double-clicking `index.html`
-keeps working:
+The live portal runs on **Supabase** (`js/supabase-config.js`): Postgres + Auth +
+Storage + Row-Level Security, plus Edge Functions in `supabase/functions/`. See
+`docs/SUPABASE-SETUP.md` and `docs/SECURITY.md`. Supabase hydrates the in-memory
+cache on load and `store.js` pushes changes back, so views don't care where data
+lives. With `supabase-config.js` left blank the app falls back to local-only mode.
 
-- **Supabase** (`js/supabase-config.js`) — self-serve, no Microsoft admin needed.
-  Postgres + Auth + Storage + Row-Level Security. Fill in `url` + `anonKey`, run
-  `docs/supabase-setup.sql`, and follow `docs/SUPABASE-SETUP.md`.
-- **SharePoint / Microsoft 365** (`js/graph-config.js`) — stays in your tenant,
-  needs an Entra app + admin consent. See `docs/SHAREPOINT-SETUP.md`.
+### Deploying
 
-Both hydrate the localStorage cache on load and push changes back through
-`store.js`, so no view code changes between modes. Supabase takes priority if both
-are configured.
+The site is static (no build step) and is served by **GitHub Pages** from `main`.
+Merging a PR into `main` publishes it within a minute or two. Every push and PR
+also runs `.github/workflows/ci.yml`, which syntax-checks all JavaScript, so a
+broken file shows up as a red cross on the PR before it can go live.
+
+When you change a script, bump its `?v=` number in `index.html` so browsers fetch
+the new copy.
+
+Local preview: `npm run dev` then open http://localhost:3000.
 
 **Roles follow position.** Technical Managers and Senior Techs are automatically
 **admins + trainers**; Duty Techs / Freelancers get base permissions and an admin

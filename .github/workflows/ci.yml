@@ -1,0 +1,25 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Syntax-check JavaScript
+        run: node scripts/check-js.mjs
+      - name: Check every script in index.html exists
+        run: |
+          missing=0
+          for f in $(grep -oE 'src="(js|data|vendor)/[^"?]+' index.html | sed 's/src="//'); do
+            [ -f "$f" ] || { echo "Missing: $f"; missing=1; }
+          done
+          exit $missing

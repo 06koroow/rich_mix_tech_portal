@@ -350,6 +350,65 @@ window.RMTP = window.RMTP || {};
       .sort((a, b) => auth.displayName(a).localeCompare(auth.displayName(b)));
   }
 
+  /* ---- Email notifications (via RMTP.email / Email-Handler) ----
+     Who hears about what, ticket-desk style:
+     - new request / Hires reply / reopen -> the owner, or the tech leads
+       (Technical Managers + Senior Techs) while nobody owns it
+     - tech public reply / solved          -> the person who raised it
+     - assigned to someone else            -> the new owner
+     Internal notes never email anyone. You're never emailed about your
+     own actions. All best-effort: a failed email never blocks the desk. */
+  function techLeads() {
+    const leads = getTechUsers().filter((u) => {
+      const k = (auth.resolveUserRoleKey && auth.resolveUserRoleKey(u)) || '';
+      if (k) return k === 'Technical Manager' || k === 'Senior Tech';
+      return /technical manager|tech manager|senior tech/i.test(String(u.position || ''));
+    });
+    return leads.length ? leads : getTechUsers();
+  }
+  function techSide(task) {
+    return task.assignedTechId ? [task.assignedTechId] : techLeads().map((u) => u.id);
+  }
+  function requesterOf(task) {
+    const meta = getMeta(task);
+    if (meta.reportedById) return [meta.reportedById];
+    const u = (store.all('users') || []).find((x) => auth.displayName(x).toLowerCase() === String(task.reportedBy || '').toLowerCase());
+    return u ? [u.id] : [];
+  }
+  function ticketFields(task) {
+    const meta = getMeta(task);
+    const ev = task.linkedEventId ? store.find('advancing', task.linkedEventId) : null;
+    const evDate = ev && ev.date ? (ui.formatDate ? ui.formatDate(normDate(ev.date)) : normDate(ev.date)) : '';
+    return [
+      ['Status', statusLabel(meta.hiresStatus)],
+      ['Type', meta.requestType],
+      ['Priority', task.priority || 'Medium'],
+      ['Event', ev ? (ev.name || 'Event') + (evDate ? ' \u00b7 ' + evDate : '') : (task.filmTitle || 'General enquiry')],
+      ['Artifax ref', meta.hireRef],
+      ['Reply by', task.dueDate ? (ui.formatDate ? ui.formatDate(normDate(task.dueDate)) : task.dueDate) : ''],
+      ['Raised by', task.reportedBy || ''],
+      ['Owner', task.assignedTechName || 'Unassigned'],
+    ];
+  }
+  function emailTicket(task, to, subjectPrefix, heading, intro, message) {
+    if (!RMTP.email || !task || !to || !to.length) return;
+    RMTP.email.notify({
+      to: to,
+      bcc: to.length > 1,
+      subject: '[Hires Desk] ' + subjectPrefix + ': ' + (task.title || 'Request'),
+      heading: heading,
+      intro: intro,
+      fields: ticketFields(task),
+      message: message || '',
+      linkPath: '#/hires?id=' + encodeURIComponent(task.id),
+      linkLabel: 'Open the ticket',
+    });
+  }
+  function myName() {
+    const me = auth.current();
+    return me ? auth.displayName(me) : 'Someone';
+  }
+
   function saveRequest(existingTask, data) {
     const me = auth.current();
     const isEdit = !!(existingTask && existingTask.id);
@@ -415,6 +474,16 @@ window.RMTP = window.RMTP || {};
     mirrorToAdvancing(record, prevLinkedEventId);
     if (RMTP.shell && RMTP.shell.renderNavigation) RMTP.shell.renderNavigation();
     if (RMTP.syncSb && RMTP.syncSb.drain) RMTP.syncSb.drain();
+
+    if (!isEdit) {
+      emailTicket(record, techSide(record), 'New request',
+        'New Hires Desk request',
+        myName() + ' raised a new ' + nextMeta.requestType.toLowerCase() + (record.assignedTechId ? ' and assigned it to you.' : '. Nobody owns it yet.'),
+        record.description + (nextMeta.clientNotes ? '\n\nClient notes: ' + nextMeta.clientNotes : ''));
+    } else if (record.assignedTechId && record.assignedTechId !== existingTask.assignedTechId) {
+      emailTicket(record, [record.assignedTechId], 'Assigned to you',
+        'A Hires Desk request was assigned to you', myName() + ' made you the owner.', record.description);
+    }
     return record;
   }
 
@@ -482,6 +551,22 @@ window.RMTP = window.RMTP || {};
     mirrorToAdvancing(updated, null);
     if (RMTP.shell && RMTP.shell.renderNavigation) RMTP.shell.renderNavigation();
     if (RMTP.syncSb && RMTP.syncSb.drain) RMTP.syncSb.drain();
+
+    if (!reply.isInternal) {
+      if (isHiresUser) {
+        emailTicket(updated, techSide(updated), 'Reply from ' + reply.authorName,
+          reply.authorName + ' replied' + (meta.hiresStatus === 'Answered' ? ' and reopened the request' : ''),
+          'The request is back with the tech team (status ' + statusLabel(resolvedStatus) + ').', body);
+      } else {
+        const what = resolvedStatus === 'Answered' ? 'solved the request'
+          : resolvedStatus === 'Awaiting Hires' ? 'needs a reply from you'
+          : 'replied';
+        emailTicket(updated, requesterOf(updated), resolvedStatus === 'Answered' ? 'Solved' : resolvedStatus === 'Awaiting Hires' ? 'Reply needed' : 'Update',
+          reply.authorName + ' ' + what,
+          resolvedStatus === 'Answered' ? 'Reply on the ticket if anything still needs sorting \u2014 it will reopen.' : '',
+          body);
+      }
+    }
     return updated;
   }
 
@@ -516,6 +601,14 @@ window.RMTP = window.RMTP || {};
     mirrorToAdvancing(updated, null);
     if (RMTP.shell && RMTP.shell.renderNavigation) RMTP.shell.renderNavigation();
     if (RMTP.syncSb && RMTP.syncSb.drain) RMTP.syncSb.drain();
+
+    const byHires = !!(auth.isHiresTeam && auth.isHiresTeam(me));
+    if (nextHiresStatus === 'Answered' && meta.hiresStatus !== 'Answered') {
+      if (byHires) emailTicket(updated, techSide(updated), 'Solved by Hires', myName() + ' marked the request solved', 'No further action needed unless it\u2019s reopened.');
+      else emailTicket(updated, requesterOf(updated), 'Solved', myName() + ' marked your request solved', 'Reply on the ticket if anything still needs sorting \u2014 it will reopen.');
+    } else if (meta.hiresStatus === 'Answered' && nextHiresStatus !== 'Answered') {
+      emailTicket(updated, byHires ? techSide(updated) : requesterOf(updated), 'Reopened', myName() + ' reopened the request', '');
+    }
     return updated;
   }
 
@@ -544,6 +637,9 @@ window.RMTP = window.RMTP || {};
     mirrorToAdvancing(updated, null);
     if (RMTP.shell && RMTP.shell.renderNavigation) RMTP.shell.renderNavigation();
     if (RMTP.syncSb && RMTP.syncSb.drain) RMTP.syncSb.drain();
+    if (u && u.id !== task.assignedTechId) {
+      emailTicket(updated, [u.id], 'Assigned to you', 'A Hires Desk request was assigned to you', myName() + ' made you the owner.', task.description);
+    }
     return updated;
   }
 
@@ -560,6 +656,10 @@ window.RMTP = window.RMTP || {};
       const updated = Object.assign({}, task, { hiresMeta: nextMeta });
       store.upsert('tasks', updated);
       mirrorToAdvancing(updated, null);
+      // Completed from Jobs & Tasks: let the requester know it's solved.
+      if (targetHiresStatus === 'Answered' && meta.hiresStatus !== 'Answered') {
+        emailTicket(updated, requesterOf(updated), 'Solved', myName() + ' marked your request solved', 'Reply on the ticket if anything still needs sorting \u2014 it will reopen.');
+      }
     } else {
       mirrorToAdvancing(Object.assign({}, task, { hiresMeta: meta }), null);
     }

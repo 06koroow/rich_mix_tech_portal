@@ -1,0 +1,60 @@
+# Email setup (portal Gmail)
+
+The portal sends every email from one Gmail account through the
+**Email-Handler** Supabase Edge Function
+(source: `supabase/functions/send-shift-report/index.ts`).
+The browser side is `js/email.js`.
+
+## What gets emailed
+
+| When | Who gets it |
+|---|---|
+| Hires Desk: new request | Owner if set, else Technical Managers + Senior Techs (BCC) |
+| Hires Desk: Hires replies / reopens | Owner, else Technical Managers + Senior Techs |
+| Hires Desk: tech replies (Open / Pending / Solved) | Person who raised it |
+| Hires Desk: assigned to someone | New owner |
+| Hires Desk: marked Solved (desk, Jobs & Tasks, or by Hires) | The other side |
+| Jobs & Tasks: someone else assigns or tags you | You |
+| Maintenance: fault / consumables order assigned to you | You |
+| Someone requests portal access | Admins + Technical Managers (max once a week per person) |
+| Admin approves an account | The new user |
+| End-of-shift report (Advancing) | The report recipient list (unchanged) |
+| Rota > Send PDF Rota | Booked techs, PDF attached, BCC |
+
+Never emailed: internal notes on Hires tickets, and anything you did to
+yourself (you assign yourself, you reply to your own ticket).
+
+If sending fails, the action still goes through. Shift reports and the
+rota fall back to opening a draft in your own email app.
+
+## One-time setup
+
+1. **Gmail app password** (signed in as the portal Gmail account):
+   - Turn on 2-Step Verification: Google Account > Security.
+   - Google Account > Security > **App passwords**, create one named
+     "Tech Portal". Copy the 16-character password.
+2. **Supabase secrets**: Project > Edge Functions > **Secrets**, add:
+
+   | Name | Value |
+   |---|---|
+   | `SMTP_USER` | the Gmail address |
+   | `SMTP_PASS` | the 16-character app password |
+   | `EMAIL_FROM` | `Rich Mix Tech Portal <the Gmail address>` |
+   | `EMAIL_REPLY_TO` | optional: where replies should go (e.g. the tech team inbox) |
+   | `ALLOWED_RECIPIENT_DOMAINS` | `richmix.org.uk` (plus any other domains shift reports go to, comma-separated) |
+   | `PORTAL_URL` | `https://06koroow.github.io/rich_mix_tech_portal/` |
+
+3. **Deploy the function**: Edge Functions > **Email-Handler** > Code,
+   replace everything with `supabase/functions/send-shift-report/index.ts`,
+   then **Deploy**.
+4. **Test**: Hires Desk > New Hires Request as a Hires user. Tech leads
+   should get an email within a few seconds. If not, check Edge
+   Functions > Email-Handler > **Logs**.
+
+## Limits and tips
+
+- Gmail allows roughly 500 recipients a day (BCC counts each person).
+- First emails from a new Gmail can land in spam. Ask people to mark
+  the first one "Not spam" / add the address to contacts.
+- Recipients must be active portal users or on an allowed domain;
+  anything else is skipped and logged.

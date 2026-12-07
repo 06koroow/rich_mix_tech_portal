@@ -1,35 +1,42 @@
 // ============================================================
-//  send-shift-report — emails an end-of-shift report (Gmail SMTP or Resend)
-//  DEPLOYED ON SUPABASE AS "Email-Handler" (the client calls that name).
+//  Email-Handler — every email the Tech Portal sends goes through here.
+//  (File lives in send-shift-report/ for history; it is DEPLOYED ON
+//  SUPABASE AS "Email-Handler", which is the name the client calls.)
 // ------------------------------------------------------------
-//  Security (2026-12-07):
-//   * Caller must be a signed-in, APPROVED (status = 'active')
-//     portal user. Anonymous calls and pending accounts get 401/403.
-//   * Every value placed in the HTML is escaped; a client-supplied
-//     `html` body is ignored, so this can't be used to send
-//     arbitrary HTML from our domain.
-//   * Recipients are limited to (a) emails of active portal users
-//     and (b) domains in ALLOWED_RECIPIENT_DOMAINS (comma list,
-//     default "richmix.org.uk"). Others are skipped and returned
-//     in `rejected`. Max 25 recipients per call.
+//  Kinds of email (payload.kind):
+//   * "shift_report"   (default) end-of-shift report from Advancing
+//   * "notification"   generic portal notification: Hires Desk,
+//                      task/fault assignment, account approved, rota
+//                      PDF. Optional single PDF attachment.
+//   * "access_request" sent by a PENDING user after signing up; the
+//                      recipients (admins + technical managers) are
+//                      chosen here, never by the client. Once per
+//                      email address per 7 days.
+//
+//  Security:
+//   * Caller must be signed in. "access_request" allows a pending
+//     account; everything else needs an APPROVED (active) account.
+//   * Every value placed in the HTML is escaped; client-supplied HTML
+//     is never used.
+//   * Recipients are limited to emails of active portal users and
+//     domains in ALLOWED_RECIPIENT_DOMAINS (default richmix.org.uk).
+//     Others are skipped and returned in `rejected`. Max 25.
+//   * Links can only point into the portal: the client sends a path
+//     ("#/hires?id=…") and PORTAL_URL is put in front of it here.
 //
 //  Sending provider (first one configured wins):
-//   1. SMTP (e.g. a Gmail account) - secrets SMTP_USER + SMTP_PASS
-//      (Gmail: a 16-char App Password, needs 2-Step Verification).
-//      Optional SMTP_HOST (default smtp.gmail.com), SMTP_PORT (465).
-//      Uses implicit TLS on 465: Supabase blocks outbound 25 and 587.
-//      The From ADDRESS is always SMTP_USER (Gmail rewrites anything
-//      else, and a foreign From would fail DMARC); EMAIL_FROM only
-//      supplies the display name in this mode.
+//   1. SMTP (e.g. Gmail) - secrets SMTP_USER + SMTP_PASS (Gmail: a
+//      16-char App Password; needs 2-Step Verification). Optional
+//      SMTP_HOST (default smtp.gmail.com), SMTP_PORT (465). Implicit TLS
+//      on 465 because Supabase blocks outbound 25 and 587. The From
+//      ADDRESS is always SMTP_USER; EMAIL_FROM supplies the name.
 //   2. Resend - secret RESEND_API_KEY, From = EMAIL_FROM.
-//   Neither set -> 503, so the client falls back to "Open in Email App".
+//   Neither set -> 503 {mode:"logged"}; the client treats it as unsent.
 //
-//  Other secrets (optional): EMAIL_FROM, EMAIL_REPLY_TO (where replies
-//  go, e.g. tech@richmix.org.uk), ALLOWED_RECIPIENT_DOMAINS.
-//  SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY are provided by the
-//  Edge runtime automatically.
-//  Single self-contained file so it can be pasted into the
-//  Supabase dashboard editor.
+//  Other secrets (optional): EMAIL_FROM, EMAIL_REPLY_TO,
+//  ALLOWED_RECIPIENT_DOMAINS, PORTAL_URL.
+//  SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY are provided automatically.
+//  Single self-contained file so it can be pasted into the dashboard.
 // ============================================================
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.4";
@@ -42,16 +49,12 @@ const SMTP_HOST = (Deno.env.get("SMTP_HOST") || "smtp.gmail.com").trim();
 const SMTP_PORT = Number(Deno.env.get("SMTP_PORT") || 465);
 const SMTP_FROM = Deno.env.get("EMAIL_FROM") || "Rich Mix Tech Portal <tech@richmix.org.uk>";
 const REPLY_TO = (Deno.env.get("EMAIL_REPLY_TO") || "").trim();
-
-// "Name <addr>" -> "Name" (or a default) for use with the SMTP account address.
-function displayName(from: string): string {
-  const m = from.match(/^\s*"?([^"<]*?)"?\s*</);
-  const name = (m ? m[1] : "").replace(/[\r\n"<>]/g, "").trim();
-  return name || "Rich Mix Tech Portal";
-}
+const PORTAL_URL = (Deno.env.get("PORTAL_URL") || "https://06koroow.github.io/rich_mix_tech_portal/").replace(/#.*$/, "");
 const ALLOWED_DOMAINS = (Deno.env.get("ALLOWED_RECIPIENT_DOMAINS") || "richmix.org.uk")
   .split(",").map((d) => d.trim().toLowerCase().replace(/^@/, "")).filter(Boolean);
 const MAX_RECIPIENTS = 25;
+const MAX_ATTACHMENT_BYTES = 4 * 1024 * 1024;
+const ACCESS_REQUEST_COOLDOWN_MS = 7 * 24 * 3600 * 1000;
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -70,30 +73,197 @@ function esc(v: unknown): string {
     .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }
-
+function oneLine(v: unknown, max: number): string {
+  return String(v ?? "").replace(/[\r\n]+/g, " ").trim().slice(0, max);
+}
 function escapeLike(s: string): string {
   return s.replace(/[\\%_]/g, (c) => "\\" + c);
 }
+// "Name <addr>" -> "Name" (or a default) for use with the SMTP account address.
+function displayName(from: string): string {
+  const m = from.match(/^\s*"?([^"<]*?)"?\s*</);
+  const name = (m ? m[1] : "").replace(/[\r\n"<>]/g, "").trim();
+  return name || "Rich Mix Tech Portal";
+}
 
 const EMAIL_RE = /^[^@\s<>"',;]+@[^@\s<>"',;]+\.[^@\s<>"',;]+$/;
+// deno-lint-ignore no-explicit-any
+type Admin = any; // service-role client (untyped schema)
 
-// Verify the caller's Supabase session and that they're an active portal user.
-async function requireActiveUser(req: Request, admin: ReturnType<typeof createClient>) {
+// Who is calling? Returns their portal profile (any status).
+async function identifyCaller(req: Request, admin: Admin) {
   const token = (req.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "").trim();
   if (!token) return { error: "Sign in required", status: 401 } as const;
   const { data, error } = await admin.auth.getUser(token);
   const email = data?.user?.email;
   if (error || !email) return { error: "Invalid or expired session", status: 401 } as const;
   const { data: profile } = await admin.from("users")
-    .select("id, email, status")
+    .select('id, email, status, "firstName", "lastName", position')
     .ilike("email", escapeLike(email))
-    .eq("status", "active")
     .limit(1)
     .maybeSingle();
-  if (!profile) return { error: "Your portal account is not approved", status: 403 } as const;
-  return { email } as const;
+  return { email, profile } as const;
 }
 
+async function activeUserEmails(admin: Admin): Promise<Set<string>> {
+  const { data } = await admin.from("users").select("email").eq("status", "active");
+  return new Set((data || []).map((u: any) => String(u.email || "").toLowerCase()));
+}
+
+// Split requested addresses into allowed / rejected. Re-checks once after a
+// short pause, so an account approved a moment ago (still syncing) gets its
+// "you're approved" email.
+async function filterRecipients(admin: Admin, to: unknown) {
+  const requested = (Array.isArray(to) ? to : (to ? [to] : []))
+    .map((r: unknown) => String(r || "").trim().toLowerCase())
+    .filter(Boolean);
+  const unique = Array.from(new Set(requested));
+  if (unique.length > MAX_RECIPIENTS) return { error: `Too many recipients (max ${MAX_RECIPIENTS})` } as const;
+  const check = (emails: Set<string>) => {
+    const ok: string[] = [], bad: string[] = [];
+    for (const r of unique) {
+      const domain = r.split("@")[1] || "";
+      if (EMAIL_RE.test(r) && (emails.has(r) || ALLOWED_DOMAINS.includes(domain))) ok.push(r);
+      else bad.push(r);
+    }
+    return { ok, bad };
+  };
+  let res = check(await activeUserEmails(admin));
+  if (res.bad.some((r) => EMAIL_RE.test(r))) {
+    await new Promise((r) => setTimeout(r, 2000));
+    res = check(await activeUserEmails(admin));
+  }
+  return { recipients: res.ok, rejected: res.bad } as const;
+}
+
+/* ---------------- Templates ---------------- */
+function frame(title: string, subtitle: string, inner: string): string {
+  return `
+  <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;max-width:640px;margin:0 auto;padding:24px;color:#1e293b;background:#ffffff;border:1px solid #e2e8f0;border-radius:8px;">
+    <div style="border-bottom:2px solid #0ea5e9;padding-bottom:12px;margin-bottom:20px;">
+      <h2 style="margin:0;color:#0f172a;font-size:20px;">${esc(title)}</h2>
+      ${subtitle ? `<p style="margin:4px 0 0 0;color:#64748b;font-size:14px;">${esc(subtitle)}</p>` : ""}
+    </div>
+    ${inner}
+    <div style="border-top:1px solid #e2e8f0;padding-top:12px;margin-top:24px;font-size:12px;color:#94a3b8;text-align:center;">
+      Sent automatically by the Rich Mix Tech Portal
+    </div>
+  </div>`;
+}
+function fieldsTable(fields: [string, string][]): string {
+  if (!fields.length) return "";
+  return `<table style="width:100%;border-collapse:collapse;margin-bottom:16px;font-size:13px;">${
+    fields.map(([k, v]) => `<tr><td style="padding:4px 12px 4px 0;color:#64748b;white-space:nowrap;vertical-align:top;">${esc(k)}</td><td style="padding:4px 0;color:#0f172a;">${esc(v)}</td></tr>`).join("")
+  }</table>`;
+}
+function messageBlock(text: string): string {
+  if (!text) return "";
+  return `<div style="padding:12px;border-left:3px solid #0ea5e9;background:#f1f5f9;border-radius:0 4px 4px 0;font-size:14px;line-height:1.5;white-space:pre-wrap;margin-bottom:16px;">${esc(text)}</div>`;
+}
+function button(url: string, label: string): string {
+  return `<p style="margin:20px 0 0 0;"><a href="${esc(url)}" style="display:inline-block;background:#0ea5e9;color:#ffffff;text-decoration:none;padding:10px 16px;border-radius:6px;font-weight:600;font-size:14px;">${esc(label)}</a></p>`;
+}
+function portalLink(path: unknown): string | null {
+  const p = String(path || "").trim();
+  if (!p) return null;
+  if (!/^#\/[A-Za-z0-9_\-\/?=&%.]*$/.test(p)) return null; // portal routes only
+  return PORTAL_URL + p;
+}
+
+function shiftReportHtml(subject: string, event: any, report: any): string {
+  const submittedAt = report?.submittedAt ? new Date(report.submittedAt) : new Date();
+  const submittedStr = (isNaN(submittedAt.getTime()) ? new Date() : submittedAt)
+    .toLocaleString("en-GB", { timeZone: "Europe/London" });
+  const space = Array.isArray(event?.space) ? event.space.join(", ") : event?.space;
+  const section = (n: string, title: string, colour: string, text: string) => `
+    <div style="margin-bottom:16px;">
+      <h4 style="margin:0 0 6px 0;color:#0f172a;font-size:14px;text-transform:uppercase;letter-spacing:0.5px;">${n}. ${esc(title)}</h4>
+      <div style="padding:12px;border-left:3px solid ${colour};font-size:14px;line-height:1.5;white-space:pre-wrap;background:#f1f5f9;border-radius:0 4px 4px 0;">${esc(text)}</div>
+    </div>`;
+  const fields: [string, string][] = [["Submitted by", String(report?.author || "Technician")], ["Time", submittedStr]];
+  if (space) fields.push(["Space", String(space)]);
+  if (event?.date) fields.push(["Event date", String(event.date)]);
+  return frame("Rich Mix Technical Operations", "End of Shift Report",
+    `<h3 style="margin:0 0 8px 0;color:#0f172a;font-size:16px;">${esc(subject)}</h3>` +
+    fieldsTable(fields) +
+    section("1", "Shift Summary", "#0ea5e9", report?.summary || "No summary provided.") +
+    section("2", "Issues & Equipment Faults", report?.issues ? "#ef4444" : "#10b981", report?.issues || "None reported (All equipment operational).") +
+    section("3", "Handover & Follow-Up", "#8b5cf6", report?.followUp || "None required."));
+}
+
+/* ---------------- Sending ---------------- */
+type Attachment = { filename: string; content: Uint8Array };
+
+function decodePdf(att: any): Attachment | { error: string } | null {
+  if (!att) return null;
+  const filename = oneLine(att.filename, 120).replace(/[^\w.\- ()]/g, "_") || "attachment.pdf";
+  if (!/\.pdf$/i.test(filename)) return { error: "Only PDF attachments are allowed" };
+  const b64 = String(att.contentBase64 || "").replace(/^data:[^,]*,/, "").replace(/\s+/g, "");
+  if (!b64) return { error: "Attachment is empty" };
+  if (b64.length * 0.75 > MAX_ATTACHMENT_BYTES) return { error: "Attachment is too large (max 4 MB)" };
+  try {
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    if (bin.slice(0, 4) !== "%PDF") return { error: "Attachment is not a PDF" };
+    return { filename, content: bytes };
+  } catch {
+    return { error: "Attachment is not valid base64" };
+  }
+}
+
+async function deliver(recipients: string[], subject: string, html: string, text: string, attachment: Attachment | null, bcc: boolean) {
+  const replyTo = EMAIL_RE.test(REPLY_TO.toLowerCase()) ? REPLY_TO : undefined;
+  if (SMTP_USER && SMTP_PASS) {
+    const client = new SMTPClient({
+      connection: { hostname: SMTP_HOST, port: SMTP_PORT, tls: true, auth: { username: SMTP_USER, password: SMTP_PASS } },
+    });
+    try {
+      await client.send({
+        from: `${displayName(SMTP_FROM)} <${SMTP_USER}>`,
+        // Group emails go out as BCC so recipients don't see each other's addresses.
+        ...(bcc ? { to: SMTP_USER, bcc: recipients } : { to: recipients }),
+        ...(replyTo ? { replyTo } : {}),
+        subject,
+        content: text,
+        html,
+        ...(attachment ? { attachments: [{ filename: attachment.filename, content: attachment.content, encoding: "binary", contentType: "application/pdf" }] } : {}),
+      });
+      return { ok: true, provider: "smtp" } as const;
+    } catch (e: any) {
+      console.error("[Email-Handler] SMTP send failed:", e && e.message);
+      return { ok: false, provider: "smtp", status: 502, error: "Email provider rejected the message (check SMTP_USER / SMTP_PASS)" } as const;
+    } finally {
+      try { await client.close(); } catch { /* already closed */ }
+    }
+  }
+  if (RESEND_API_KEY) {
+    let b64 = "";
+    if (attachment) {
+      let bin = "";
+      attachment.content.forEach((b) => { bin += String.fromCharCode(b); });
+      b64 = btoa(bin);
+    }
+    const res = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${RESEND_API_KEY}` },
+      body: JSON.stringify({
+        from: SMTP_FROM,
+        ...(bcc ? { to: [recipients[0]], bcc: recipients.slice(1) } : { to: recipients }),
+        ...(replyTo ? { reply_to: replyTo } : {}),
+        subject, html, text,
+        ...(attachment ? { attachments: [{ filename: attachment.filename, content: b64 }] } : {}),
+      }),
+    });
+    if (res.ok) return { ok: true, provider: "resend" } as const;
+    console.error("[Email-Handler] Resend failed:", res.status, await res.text().catch(() => ""));
+    return { ok: false, provider: "resend", status: 502, error: "Email provider rejected the message" } as const;
+  }
+  console.warn("[Email-Handler] No email provider configured. Not sent:", { to: recipients, subject });
+  return { ok: false, mode: "logged", status: 503, error: "Email not sent: set SMTP_USER + SMTP_PASS (or RESEND_API_KEY) on Supabase." } as const;
+}
+
+/* ---------------- Handler ---------------- */
 serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
   if (req.method !== "POST") return json({ error: "Method not allowed" }, 405);
@@ -104,142 +274,91 @@ serve(async (req) => {
     if (!supabaseUrl || !serviceRoleKey) return json({ error: "Function is missing Supabase environment" }, 500);
     const admin = createClient(supabaseUrl, serviceRoleKey, { auth: { persistSession: false } });
 
-    const caller = await requireActiveUser(req, admin);
-    if ("error" in caller) return json({ error: caller.error }, caller.status);
-
     let payload: Record<string, any>;
     try { payload = await req.json(); } catch { return json({ error: "Invalid JSON body" }, 400); }
-    const { to, subject: rawSubject, body, event, report } = payload || {};
+    const kind = String(payload?.kind || "shift_report");
 
-    // ---- Recipients: dedupe, validate, allowlist ----
-    const requested = (Array.isArray(to) ? to : (to ? [to] : []))
-      .map((r: unknown) => String(r || "").trim().toLowerCase())
-      .filter(Boolean);
-    const unique = Array.from(new Set(requested));
-    if (!unique.length) return json({ error: "Missing required field: to (recipient list)" }, 400);
-    if (unique.length > MAX_RECIPIENTS) return json({ error: `Too many recipients (max ${MAX_RECIPIENTS})` }, 400);
+    const caller = await identifyCaller(req, admin);
+    if ("error" in caller) return json({ error: caller.error }, caller.status);
+    const profile: any = caller.profile;
 
-    const { data: activeUsers } = await admin.from("users").select("email").eq("status", "active");
-    const userEmails = new Set((activeUsers || []).map((u: any) => String(u.email || "").toLowerCase()));
-    const recipients: string[] = [];
-    const rejected: string[] = [];
-    for (const r of unique) {
-      const domain = r.split("@")[1] || "";
-      if (EMAIL_RE.test(r) && (userEmails.has(r) || ALLOWED_DOMAINS.includes(domain))) recipients.push(r);
-      else rejected.push(r);
+    // ---------- access_request: pending user -> admins ----------
+    if (kind === "access_request") {
+      if (!profile) return json({ error: "No portal account for this email" }, 404);
+      if (profile.status === "active") return json({ ok: true, skipped: "already active" });
+      const key = "email_access_request:" + String(caller.email).toLowerCase();
+      const { data: prev } = await admin.from("app_settings").select("value").eq("key", key).maybeSingle();
+      const lastSent = Number(prev?.value?.sentAt || 0);
+      if (Date.now() - lastSent < ACCESS_REQUEST_COOLDOWN_MS) return json({ ok: true, skipped: "already notified" });
+
+      const { data: approvers } = await admin.from("users")
+        .select('email, admin, position').eq("status", "active");
+      const to = (approvers || [])
+        .filter((u: any) => u.admin === true || /technical manager|tech manager/i.test(String(u.position || "")))
+        .map((u: any) => String(u.email || "").toLowerCase())
+        .filter((e: string) => EMAIL_RE.test(e))
+        .slice(0, MAX_RECIPIENTS);
+      if (!to.length) return json({ ok: false, error: "No admins to notify" }, 409);
+
+      const name = [profile.firstName, profile.lastName].filter(Boolean).join(" ") || caller.email;
+      const subject = oneLine(`Portal access request: ${name}`, 200);
+      const link = portalLink("#/users");
+      const html = frame("New access request", "Rich Mix Tech Portal",
+        fieldsTable([["Name", name], ["Email", String(caller.email)], ["Position", String(profile.position || "—")]]) +
+        `<p style="font-size:14px;margin:0;">They can't use the portal until an admin approves them.</p>` +
+        (link ? button(link, "Review in the portal") : ""));
+      const text = `${name} (${caller.email}, ${profile.position || "no position"}) has asked for access to the Rich Mix Tech Portal.\n\nApprove or reject them on the Users page: ${link || PORTAL_URL}`;
+      const sent = await deliver(to, subject, html, text, null, true);
+      if (sent.ok) {
+        await admin.from("app_settings").upsert({ key, value: { sentAt: Date.now() } }, { onConflict: "key" });
+        return json({ ok: true, provider: sent.provider, recipients: to.length });
+      }
+      return json(sent, sent.status || 502);
     }
-    if (!recipients.length) {
-      return json({ error: "None of the recipients are allowed", rejected }, 400);
-    }
 
-    const subject = String(rawSubject || "").replace(/[\r\n]+/g, " ").trim().slice(0, 200);
+    // ---------- everything else needs an approved account ----------
+    if (!profile || profile.status !== "active") return json({ error: "Your portal account is not approved" }, 403);
+
+    const filtered = await filterRecipients(admin, payload.to);
+    if ("error" in filtered) return json({ error: filtered.error }, 400);
+    const { recipients, rejected } = filtered;
+    if (!recipients.length) return json({ error: "None of the recipients are allowed", rejected }, 400);
+
+    const subject = oneLine(payload.subject, 200);
     if (!subject) return json({ error: "Missing required field: subject" }, 400);
 
-    const submittedAt = report?.submittedAt ? new Date(report.submittedAt) : new Date();
-    const submittedStr = isNaN(submittedAt.getTime())
-      ? new Date().toLocaleString("en-GB", { timeZone: "Europe/London" })
-      : submittedAt.toLocaleString("en-GB", { timeZone: "Europe/London" });
-    const space = Array.isArray(event?.space) ? event.space.join(", ") : event?.space;
+    let html: string, text: string, attachment: Attachment | null = null;
+    if (kind === "notification") {
+      const heading = oneLine(payload.heading || subject, 200);
+      const intro = String(payload.intro || "").slice(0, 2000);
+      const message = String(payload.message || "").slice(0, 10000);
+      const fields: [string, string][] = (Array.isArray(payload.fields) ? payload.fields : [])
+        .slice(0, 12)
+        .map((f: any) => [oneLine(Array.isArray(f) ? f[0] : f?.label, 60), oneLine(Array.isArray(f) ? f[1] : f?.value, 300)] as [string, string])
+        .filter(([k, v]: [string, string]) => k && v);
+      const link = portalLink(payload.linkPath);
+      const linkLabel = oneLine(payload.linkLabel || "Open in the portal", 60);
+      const att = decodePdf(payload.attachment);
+      if (att && "error" in att) return json({ error: att.error }, 400);
+      attachment = att as Attachment | null;
 
-    const emailHtml = `
-      <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 640px; margin: 0 auto; padding: 24px; color: #1e293b; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 8px;">
-        <div style="border-bottom: 2px solid #0ea5e9; padding-bottom: 12px; margin-bottom: 20px;">
-          <h2 style="margin: 0; color: #0f172a; font-size: 20px;">Rich Mix Technical Operations</h2>
-          <p style="margin: 4px 0 0 0; color: #64748b; font-size: 14px;">End of Shift Report</p>
-        </div>
-
-        <div style="background: #f8fafc; padding: 16px; border-radius: 6px; margin-bottom: 20px; border: 1px solid #e2e8f0;">
-          <h3 style="margin: 0 0 8px 0; color: #0f172a; font-size: 16px;">${esc(subject)}</h3>
-          <p style="margin: 4px 0; font-size: 13px; color: #475569;"><strong>Submitted By:</strong> ${esc(report?.author || "Technician")}</p>
-          <p style="margin: 4px 0; font-size: 13px; color: #475569;"><strong>Timestamp:</strong> ${esc(submittedStr)}</p>
-          ${space ? `<p style="margin: 4px 0; font-size: 13px; color: #475569;"><strong>Space:</strong> ${esc(space)}</p>` : ""}
-          ${event?.date ? `<p style="margin: 4px 0; font-size: 13px; color: #475569;"><strong>Event Date:</strong> ${esc(event.date)}</p>` : ""}
-        </div>
-
-        <div style="margin-bottom: 16px;">
-          <h4 style="margin: 0 0 6px 0; color: #0f172a; font-size: 14px; text-transform: uppercase; letter-spacing: 0.5px;">1. Shift Summary</h4>
-          <div style="background: #ffffff; padding: 12px; border-left: 3px solid #0ea5e9; font-size: 14px; line-height: 1.5; white-space: pre-wrap; background-color: #f1f5f9; border-radius: 0 4px 4px 0;">${esc(report?.summary || "No summary provided.")}</div>
-        </div>
-
-        <div style="margin-bottom: 16px;">
-          <h4 style="margin: 0 0 6px 0; color: #0f172a; font-size: 14px; text-transform: uppercase; letter-spacing: 0.5px;">2. Issues & Equipment Faults</h4>
-          <div style="background: #ffffff; padding: 12px; border-left: 3px solid ${report?.issues ? "#ef4444" : "#10b981"}; font-size: 14px; line-height: 1.5; white-space: pre-wrap; background-color: #f1f5f9; border-radius: 0 4px 4px 0;">${esc(report?.issues || "None reported (All equipment operational).")}</div>
-        </div>
-
-        <div style="margin-bottom: 20px;">
-          <h4 style="margin: 0 0 6px 0; color: #0f172a; font-size: 14px; text-transform: uppercase; letter-spacing: 0.5px;">3. Handover & Follow-Up</h4>
-          <div style="background: #ffffff; padding: 12px; border-left: 3px solid #8b5cf6; font-size: 14px; line-height: 1.5; white-space: pre-wrap; background-color: #f1f5f9; border-radius: 0 4px 4px 0;">${esc(report?.followUp || "None required.")}</div>
-        </div>
-
-        <div style="border-top: 1px solid #e2e8f0; padding-top: 12px; margin-top: 24px; font-size: 12px; color: #94a3b8; text-align: center;">
-          Sent automatically via Rich Mix Technical Portal
-        </div>
-      </div>
-    `;
-
-    const text = String(body || subject).slice(0, 20000);
-    const replyTo = EMAIL_RE.test(REPLY_TO.toLowerCase()) ? REPLY_TO : undefined;
-
-    // ---- 1. SMTP (Gmail etc.) ----
-    if (SMTP_USER && SMTP_PASS) {
-      const client = new SMTPClient({
-        connection: {
-          hostname: SMTP_HOST,
-          port: SMTP_PORT,
-          tls: true,
-          auth: { username: SMTP_USER, password: SMTP_PASS },
-        },
-      });
-      try {
-        await client.send({
-          from: `${displayName(SMTP_FROM)} <${SMTP_USER}>`,
-          to: recipients,
-          ...(replyTo ? { replyTo } : {}),
-          subject,
-          content: text,
-          html: emailHtml,
-        });
-      } catch (e: any) {
-        // Don't echo provider internals to the browser; the log has details.
-        console.error("[send-shift-report] SMTP send failed:", e && e.message);
-        return json({ ok: false, provider: "smtp", error: "Email provider rejected the message (check SMTP_USER / SMTP_PASS)", recipients, rejected }, 502);
-      } finally {
-        try { await client.close(); } catch { /* already closed */ }
-      }
-      return json({ ok: true, provider: "smtp", recipients, rejected });
+      html = frame(heading, "Rich Mix Tech Portal",
+        (intro ? `<p style="font-size:14px;line-height:1.5;margin:0 0 16px 0;white-space:pre-wrap;">${esc(intro)}</p>` : "") +
+        fieldsTable(fields) + messageBlock(message) + (link ? button(link, linkLabel) : ""));
+      text = [heading, "", intro, ...fields.map(([k, v]) => `${k}: ${v}`), "", message, link ? `\n${linkLabel}: ${link}` : ""]
+        .filter((l, i, arr) => !(l === "" && arr[i - 1] === "")).join("\n").trim();
+    } else if (kind === "shift_report") {
+      html = shiftReportHtml(subject, payload.event, payload.report);
+      text = String(payload.body || subject).slice(0, 20000);
+    } else {
+      return json({ error: "Unknown email kind" }, 400);
     }
 
-    // ---- 2. Resend ----
-    if (RESEND_API_KEY) {
-      const res = await fetch("https://api.resend.com/emails", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${RESEND_API_KEY}` },
-        body: JSON.stringify({
-          from: SMTP_FROM,
-          to: recipients,
-          ...(replyTo ? { reply_to: replyTo } : {}),
-          subject,
-          html: emailHtml,
-          text,
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      return json({ ok: res.ok, provider: "resend", data, recipients, rejected }, res.ok ? 200 : res.status);
-    }
-
-    // ---- No provider: report failure (503) so the client falls back to
-    // "Open in Email App" instead of believing the report was sent. ----
-    console.warn("No email provider configured. Email NOT sent:", { to: recipients, subject });
-    return json({
-      ok: false,
-      mode: "logged",
-      error: "Email not sent: set SMTP_USER + SMTP_PASS (or RESEND_API_KEY) on Supabase.",
-      recipients,
-      rejected,
-      subject,
-    }, 503);
+    const sent = await deliver(recipients, subject, html, text, attachment, !!payload.bcc && recipients.length > 1);
+    if (sent.ok) return json({ ok: true, provider: sent.provider, recipients, rejected });
+    return json({ ...sent, recipients, rejected }, sent.status || 502);
   } catch (err: any) {
-    console.error("[send-shift-report]", err);
+    console.error("[Email-Handler]", err);
     return json({ ok: false, error: "Failed to dispatch email" }, 500);
   }
 });

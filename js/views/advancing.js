@@ -5431,28 +5431,23 @@ RMTP.views.advancing = function (el, params, query) {
     const recipients = (customRecipients && customRecipients.length) ? customRecipients : getReportRecipients(ev);
     const { subject, plain, timestampStr, authorStr } = formatShiftReportEmail(ev, r);
 
+    // Sent from the portal Gmail via the Email-Handler function (js/email.js).
+    // Only counts as sent if the function actually sent it; otherwise the
+    // caller offers "Open in Email App" with the same text.
     let edgeOk = false;
-    if (RMTP.supabase && RMTP.supabase.isConfigured()) {
-      try {
-        // Deployed on Supabase as "Email-Handler" (source: supabase/functions/send-shift-report).
-        const res = await RMTP.supabase.invokeFunction('Email-Handler', {
-          to: recipients,
-          subject: subject,
-          body: plain,
-          event: ev,
-          report: Object.assign({}, r, {
-            author: authorStr,
-            submittedAt: r.submittedAt || new Date().toISOString()
-          })
-        });
-        // Only count it as sent if the function says it actually sent it
-        // (not just "logged" because no email provider is configured).
-        const d = res && res.data;
-        if (res && res.ok && d && d.ok !== false && d.mode !== 'logged') edgeOk = true;
-        else console.warn('[email] Email-Handler did not send; mailto fallback ready', (res && (res.message || (d && (d.error || d.message)))) || '');
-      } catch (e) {
-        console.warn('[email] Email-Handler function unreachable, mailto fallback ready', e);
-      }
+    if (RMTP.email && RMTP.email.available()) {
+      const res = await RMTP.email.call({
+        kind: 'shift_report',
+        to: recipients,
+        subject: subject,
+        body: plain,
+        event: { name: ev.name, date: ev.date, space: ev.space },
+        report: Object.assign({}, r, {
+          author: authorStr,
+          submittedAt: r.submittedAt || new Date().toISOString()
+        })
+      });
+      edgeOk = !!res.ok;
     }
 
     const mailtoUrl = 'mailto:' + encodeURIComponent(recipients.join(',')) +

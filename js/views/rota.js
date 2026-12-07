@@ -8436,6 +8436,7 @@ RMTP.views.rota = (function () {
             const rangeLabel = `${formatPdfDate(startDate)} – ${formatPdfDate(endDate)}`;
             if (btn) btn.innerHTML = 'Sending\u2026';
             const res = await RMTP.email.notify({
+              type: 'rota',
               to: emails,
               includeSelf: true,
               bcc: true,

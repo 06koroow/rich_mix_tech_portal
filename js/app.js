@@ -207,6 +207,7 @@
           '</span>' +
           '<span class="block text-[11px] text-muted truncate">' + ui.esc(u.position) + (u.admin ? ' \u00b7 Admin' : u.trainer ? ' \u00b7 Trainer' : '') + '</span>' +
         '</span>' +
+        (RMTP.email && RMTP.email.available() ? '<button data-email-settings class="text-muted hover:text-ink p-1 shrink-0" title="Email notifications" aria-label="Email notification settings">' + ui.icon('mail', 'w-4 h-4') + '</button>' : '') +
         '<button id="switch-user" class="text-muted hover:text-ink p-1 shrink-0" title="Sign out" aria-label="Sign out">' + ui.icon('power', 'w-4 h-4') + '</button>' +
       '</div>' +
       devBtn +
@@ -243,6 +244,10 @@
       const swd = md.querySelector('#switch-user');
       if (swd) swd.addEventListener('click', () => auth.signOut());
     }
+
+    document.querySelectorAll('[data-email-settings]').forEach((btn) => {
+      btn.addEventListener('click', () => RMTP.email.openSettings(auth.current()));
+    });
 
     // Wire all Dev Options buttons
     document.querySelectorAll('.dev-options-trigger').forEach((btn) => {

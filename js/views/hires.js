@@ -390,9 +390,10 @@ window.RMTP = window.RMTP || {};
       ['Owner', task.assignedTechName || 'Unassigned'],
     ];
   }
-  function emailTicket(task, to, subjectPrefix, heading, intro, message) {
+  function emailTicket(task, to, subjectPrefix, heading, intro, message, type) {
     if (!RMTP.email || !task || !to || !to.length) return;
     RMTP.email.notify({
+      type: type || 'hires_updates',
       to: to,
       bcc: to.length > 1,
       subject: '[Hires Desk] ' + subjectPrefix + ': ' + (task.title || 'Request'),
@@ -479,10 +480,11 @@ window.RMTP = window.RMTP || {};
       emailTicket(record, techSide(record), 'New request',
         'New Hires Desk request',
         myName() + ' raised a new ' + nextMeta.requestType.toLowerCase() + (record.assignedTechId ? ' and assigned it to you.' : '. Nobody owns it yet.'),
-        record.description + (nextMeta.clientNotes ? '\n\nClient notes: ' + nextMeta.clientNotes : ''));
+        record.description + (nextMeta.clientNotes ? '\n\nClient notes: ' + nextMeta.clientNotes : ''),
+        record.assignedTechId ? 'hires_assigned' : 'hires_new');
     } else if (record.assignedTechId && record.assignedTechId !== existingTask.assignedTechId) {
       emailTicket(record, [record.assignedTechId], 'Assigned to you',
-        'A Hires Desk request was assigned to you', myName() + ' made you the owner.', record.description);
+        'A Hires Desk request was assigned to you', myName() + ' made you the owner.', record.description, 'hires_assigned');
     }
     return record;
   }
@@ -638,7 +640,7 @@ window.RMTP = window.RMTP || {};
     if (RMTP.shell && RMTP.shell.renderNavigation) RMTP.shell.renderNavigation();
     if (RMTP.syncSb && RMTP.syncSb.drain) RMTP.syncSb.drain();
     if (u && u.id !== task.assignedTechId) {
-      emailTicket(updated, [u.id], 'Assigned to you', 'A Hires Desk request was assigned to you', myName() + ' made you the owner.', task.description);
+      emailTicket(updated, [u.id], 'Assigned to you', 'A Hires Desk request was assigned to you', myName() + ' made you the owner.', task.description, 'hires_assigned');
     }
     return updated;
   }

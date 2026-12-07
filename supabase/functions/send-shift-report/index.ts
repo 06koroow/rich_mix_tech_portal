@@ -33,6 +33,10 @@
 //   2. Resend - secret RESEND_API_KEY, From = EMAIL_FROM.
 //   Neither set -> 503 {mode:"logged"}; the client treats it as unsent.
 //
+//  Per-person opt-outs: payload.type (e.g. "hires_updates") is checked
+//  against app_settings "email_prefs:<email>"; people who switched that
+//  type off are dropped (returned in `optedOut`). See OPTIONAL_TYPES.
+//
 //  Other secrets (optional): EMAIL_FROM, EMAIL_REPLY_TO,
 //  ALLOWED_RECIPIENT_DOMAINS, PORTAL_URL.
 //  SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY are provided automatically.
@@ -55,6 +59,27 @@ const ALLOWED_DOMAINS = (Deno.env.get("ALLOWED_RECIPIENT_DOMAINS") || "richmix.o
 const MAX_RECIPIENTS = 25;
 const MAX_ATTACHMENT_BYTES = 4 * 1024 * 1024;
 const ACCESS_REQUEST_COOLDOWN_MS = 7 * 24 * 3600 * 1000;
+
+// Email types people can switch off for themselves (stored per person in
+// app_settings as "email_prefs:<email>" = { off: [types] }). Anything sent
+// without one of these types (shift reports, account approved) always goes.
+const OPTIONAL_TYPES = new Set([
+  "hires_new", "hires_updates", "hires_assigned",
+  "task_assigned", "fault_assigned", "access_requests", "rota",
+]);
+
+// Drop recipients who've switched this type of email off.
+async function applyPreferences(admin: Admin, recipients: string[], type: string) {
+  if (!OPTIONAL_TYPES.has(type) || !recipients.length) return { recipients, optedOut: [] as string[] };
+  const keys = recipients.map((r) => "email_prefs:" + r);
+  const { data } = await admin.from("app_settings").select("key, value").in("key", keys);
+  const off = new Set<string>();
+  (data || []).forEach((row: any) => {
+    const list = Array.isArray(row?.value?.off) ? row.value.off : [];
+    if (list.includes(type)) off.add(String(row.key).slice("email_prefs:".length));
+  });
+  return { recipients: recipients.filter((r) => !off.has(r)), optedOut: recipients.filter((r) => off.has(r)) };
+}
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -293,12 +318,13 @@ serve(async (req) => {
 
       const { data: approvers } = await admin.from("users")
         .select('email, admin, position').eq("status", "active");
-      const to = (approvers || [])
+      const approverEmails = (approvers || [])
         .filter((u: any) => u.admin === true || /technical manager|tech manager/i.test(String(u.position || "")))
         .map((u: any) => String(u.email || "").toLowerCase())
         .filter((e: string) => EMAIL_RE.test(e))
         .slice(0, MAX_RECIPIENTS);
-      if (!to.length) return json({ ok: false, error: "No admins to notify" }, 409);
+      const { recipients: to } = await applyPreferences(admin, approverEmails, "access_requests");
+      if (!to.length) return json({ ok: true, skipped: "no admins want access-request emails" });
 
       const name = [profile.firstName, profile.lastName].filter(Boolean).join(" ") || caller.email;
       const subject = oneLine(`Portal access request: ${name}`, 200);
@@ -321,8 +347,10 @@ serve(async (req) => {
 
     const filtered = await filterRecipients(admin, payload.to);
     if ("error" in filtered) return json({ error: filtered.error }, 400);
-    const { recipients, rejected } = filtered;
-    if (!recipients.length) return json({ error: "None of the recipients are allowed", rejected }, 400);
+    const { rejected } = filtered;
+    if (!filtered.recipients.length) return json({ error: "None of the recipients are allowed", rejected }, 400);
+    const { recipients, optedOut } = await applyPreferences(admin, filtered.recipients, String(payload.type || ""));
+    if (!recipients.length) return json({ ok: true, skipped: "all recipients have switched this email off", optedOut, rejected });
 
     const subject = oneLine(payload.subject, 200);
     if (!subject) return json({ error: "Missing required field: subject" }, 400);
@@ -355,8 +383,8 @@ serve(async (req) => {
     }
 
     const sent = await deliver(recipients, subject, html, text, attachment, !!payload.bcc && recipients.length > 1);
-    if (sent.ok) return json({ ok: true, provider: sent.provider, recipients, rejected });
-    return json({ ...sent, recipients, rejected }, sent.status || 502);
+    if (sent.ok) return json({ ok: true, provider: sent.provider, recipients, rejected, optedOut });
+    return json({ ...sent, recipients, rejected, optedOut }, sent.status || 502);
   } catch (err: any) {
     console.error("[Email-Handler]", err);
     return json({ ok: false, error: "Failed to dispatch email" }, 500);

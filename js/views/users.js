@@ -925,7 +925,12 @@ RMTP.views.users = function (el, params) {
           '<div class="flex items-center gap-2 flex-wrap">' +
             '<span class="text-sm text-muted">' + ui.esc(u.position) + '</span>' + auth.badges(u) +
           '</div>' +
-          (canManage ? '<button data-edit class="btn btn-ghost !px-2.5 !py-1.5 text-xs shrink-0">' + ui.icon('pen', 'w-4 h-4') + 'Edit</button>' : '') +
+          '<div class="flex items-center gap-1 shrink-0">' +
+            (RMTP.email && RMTP.email.available() && RMTP.email.canEditPrefs(u) && u.email
+              ? '<button data-email-prefs class="btn btn-ghost !px-2.5 !py-1.5 text-xs" title="Choose which emails ' + ui.esc(isSelf ? 'you get' : auth.displayName(u) + ' gets') + '">' + ui.icon('mail', 'w-4 h-4') + 'Email settings</button>'
+              : '') +
+            (canManage ? '<button data-edit class="btn btn-ghost !px-2.5 !py-1.5 text-xs">' + ui.icon('pen', 'w-4 h-4') + 'Edit</button>' : '') +
+          '</div>' +
         '</div>' +
         (getUserTags(u).length
           ? '<p class="text-xs font-mono text-accent/90 mb-4">' + formatTagsInline(getUserTags(u)) + '</p>'
@@ -935,6 +940,9 @@ RMTP.views.users = function (el, params) {
         (canManage ? '<button data-remove class="btn btn-danger mr-auto"' + (isSelf ? ' disabled title="You can\u2019t remove yourself"' : '') + '>' + ui.icon('trash', 'w-4 h-4') + 'Remove</button>' : '') +
         '<button class="btn btn-primary" data-done data-primary>Done</button>',
     });
+
+    const emailPrefsBtn = m.root.querySelector('[data-email-prefs]');
+    if (emailPrefsBtn) emailPrefsBtn.addEventListener('click', () => RMTP.email.openSettings(u));
 
     // --- in-place updates ---
     function paintToggle(btn, on) {

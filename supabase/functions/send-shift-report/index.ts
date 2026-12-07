@@ -1,5 +1,5 @@
 // ============================================================
-//  send-shift-report — emails an end-of-shift report via Resend
+//  send-shift-report — emails an end-of-shift report (Gmail SMTP or Resend)
 //  DEPLOYED ON SUPABASE AS "Email-Handler" (the client calls that name).
 // ------------------------------------------------------------
 //  Security (2026-12-07):
@@ -13,8 +13,19 @@
 //     default "richmix.org.uk"). Others are skipped and returned
 //     in `rejected`. Max 25 recipients per call.
 //
-//  Secrets: RESEND_API_KEY, EMAIL_FROM (optional),
-//           ALLOWED_RECIPIENT_DOMAINS (optional).
+//  Sending provider (first one configured wins):
+//   1. SMTP (e.g. a Gmail account) - secrets SMTP_USER + SMTP_PASS
+//      (Gmail: a 16-char App Password, needs 2-Step Verification).
+//      Optional SMTP_HOST (default smtp.gmail.com), SMTP_PORT (465).
+//      Uses implicit TLS on 465: Supabase blocks outbound 25 and 587.
+//      The From ADDRESS is always SMTP_USER (Gmail rewrites anything
+//      else, and a foreign From would fail DMARC); EMAIL_FROM only
+//      supplies the display name in this mode.
+//   2. Resend - secret RESEND_API_KEY, From = EMAIL_FROM.
+//   Neither set -> 503, so the client falls back to "Open in Email App".
+//
+//  Other secrets (optional): EMAIL_FROM, EMAIL_REPLY_TO (where replies
+//  go, e.g. tech@richmix.org.uk), ALLOWED_RECIPIENT_DOMAINS.
 //  SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY are provided by the
 //  Edge runtime automatically.
 //  Single self-contained file so it can be pasted into the
@@ -22,9 +33,22 @@
 // ============================================================
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.4";
+import { SMTPClient } from "https://deno.land/x/denomailer@1.6.0/mod.ts";
 
 const RESEND_API_KEY = Deno.env.get("RESEND_API_KEY");
+const SMTP_USER = (Deno.env.get("SMTP_USER") || "").trim();
+const SMTP_PASS = (Deno.env.get("SMTP_PASS") || "").replace(/\s+/g, ""); // Gmail shows app passwords with spaces
+const SMTP_HOST = (Deno.env.get("SMTP_HOST") || "smtp.gmail.com").trim();
+const SMTP_PORT = Number(Deno.env.get("SMTP_PORT") || 465);
 const SMTP_FROM = Deno.env.get("EMAIL_FROM") || "Rich Mix Tech Portal <tech@richmix.org.uk>";
+const REPLY_TO = (Deno.env.get("EMAIL_REPLY_TO") || "").trim();
+
+// "Name <addr>" -> "Name" (or a default) for use with the SMTP account address.
+function displayName(from: string): string {
+  const m = from.match(/^\s*"?([^"<]*?)"?\s*</);
+  const name = (m ? m[1] : "").replace(/[\r\n"<>]/g, "").trim();
+  return name || "Rich Mix Tech Portal";
+}
 const ALLOWED_DOMAINS = (Deno.env.get("ALLOWED_RECIPIENT_DOMAINS") || "richmix.org.uk")
   .split(",").map((d) => d.trim().toLowerCase().replace(/^@/, "")).filter(Boolean);
 const MAX_RECIPIENTS = 25;
@@ -153,33 +177,67 @@ serve(async (req) => {
       </div>
     `;
 
-    // No provider configured: report failure (503) so the client falls back
-    // to "Open in Email App" instead of believing the report was sent.
-    if (!RESEND_API_KEY) {
-      console.warn("RESEND_API_KEY secret not configured. Email NOT sent:", { to: recipients, subject });
-      return json({
-        ok: false,
-        mode: "logged",
-        error: "Email not sent: RESEND_API_KEY is not configured on Supabase.",
-        recipients,
-        rejected,
-        subject,
-      }, 503);
+    const text = String(body || subject).slice(0, 20000);
+    const replyTo = EMAIL_RE.test(REPLY_TO.toLowerCase()) ? REPLY_TO : undefined;
+
+    // ---- 1. SMTP (Gmail etc.) ----
+    if (SMTP_USER && SMTP_PASS) {
+      const client = new SMTPClient({
+        connection: {
+          hostname: SMTP_HOST,
+          port: SMTP_PORT,
+          tls: true,
+          auth: { username: SMTP_USER, password: SMTP_PASS },
+        },
+      });
+      try {
+        await client.send({
+          from: `${displayName(SMTP_FROM)} <${SMTP_USER}>`,
+          to: recipients,
+          ...(replyTo ? { replyTo } : {}),
+          subject,
+          content: text,
+          html: emailHtml,
+        });
+      } catch (e: any) {
+        // Don't echo provider internals to the browser; the log has details.
+        console.error("[send-shift-report] SMTP send failed:", e && e.message);
+        return json({ ok: false, provider: "smtp", error: "Email provider rejected the message (check SMTP_USER / SMTP_PASS)", recipients, rejected }, 502);
+      } finally {
+        try { await client.close(); } catch { /* already closed */ }
+      }
+      return json({ ok: true, provider: "smtp", recipients, rejected });
     }
 
-    const res = await fetch("https://api.resend.com/emails", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${RESEND_API_KEY}` },
-      body: JSON.stringify({
-        from: SMTP_FROM,
-        to: recipients,
-        subject,
-        html: emailHtml,
-        text: String(body || subject).slice(0, 20000),
-      }),
-    });
-    const data = await res.json().catch(() => ({}));
-    return json({ ok: res.ok, data, recipients, rejected }, res.ok ? 200 : res.status);
+    // ---- 2. Resend ----
+    if (RESEND_API_KEY) {
+      const res = await fetch("https://api.resend.com/emails", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${RESEND_API_KEY}` },
+        body: JSON.stringify({
+          from: SMTP_FROM,
+          to: recipients,
+          ...(replyTo ? { reply_to: replyTo } : {}),
+          subject,
+          html: emailHtml,
+          text,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      return json({ ok: res.ok, provider: "resend", data, recipients, rejected }, res.ok ? 200 : res.status);
+    }
+
+    // ---- No provider: report failure (503) so the client falls back to
+    // "Open in Email App" instead of believing the report was sent. ----
+    console.warn("No email provider configured. Email NOT sent:", { to: recipients, subject });
+    return json({
+      ok: false,
+      mode: "logged",
+      error: "Email not sent: set SMTP_USER + SMTP_PASS (or RESEND_API_KEY) on Supabase.",
+      recipients,
+      rejected,
+      subject,
+    }, 503);
   } catch (err: any) {
     console.error("[send-shift-report]", err);
     return json({ ok: false, error: "Failed to dispatch email" }, 500);

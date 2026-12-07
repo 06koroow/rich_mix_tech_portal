@@ -1267,7 +1267,7 @@ RMTP.views.advancing = function (el, params, query) {
                   ? '<span class="inline-flex items-center gap-1 text-[11px] font-semibold text-danger">' + ui.icon('alert', 'w-3.5 h-3.5') + '<span>' + s.outstanding.length + ' Outstanding (' + s.overdue.length + ' Overdue)</span></span>'
                   : (hasOutstanding
                     ? '<span class="inline-flex items-center gap-1 text-[11px] font-semibold text-warning">' + ui.icon('alert', 'w-3.5 h-3.5') + '<span>' + s.outstanding.length + ' Outstanding</span></span>'
-                    : '<span class="inline-flex items-center gap-1 text-[11px] font-semibold text-ok">' + ui.icon('check', 'w-3.5 h-3.5') + '<span>All Answered</span></span>');
+                    : '<span class="inline-flex items-center gap-1 text-[11px] font-semibold text-ok">' + ui.icon('check', 'w-3.5 h-3.5') + '<span>All Solved</span></span>');
                 const tasksToList = hiresSectionOutstandingOnly ? s.outstanding : s.all;
                 return (
                   '<div class="px-4 py-3 ' + (hasOverdue ? 'bg-danger/[0.03]' : (hasOutstanding ? 'bg-warning/[0.025]' : '')) + '">' +
@@ -1292,9 +1292,10 @@ RMTP.views.advancing = function (el, params, query) {
                         const meta = RMTP.hires.getMeta(h);
                         const outstanding = isHiresTaskOutstanding(h);
                         const overdue = isHiresTaskOverdue(h);
+                        const stName = RMTP.hires.statusLabel ? RMTP.hires.statusLabel(meta.hiresStatus || 'Open') : (meta.hiresStatus || 'Open');
                         const statusLabel = overdue
-                          ? 'Overdue \u00b7 ' + (meta.hiresStatus || 'Open')
-                          : (outstanding ? ('Outstanding \u00b7 ' + (meta.hiresStatus || 'Open')) : 'Answered');
+                          ? 'Overdue \u00b7 ' + stName
+                          : (outstanding ? ('Outstanding \u00b7 ' + stName) : 'Solved');
                         const statusCls = overdue ? 'text-danger font-semibold' : (outstanding ? 'text-warning font-semibold' : 'text-ok font-medium');
                         return (
                           '<div class="py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs">' +
@@ -2581,7 +2582,7 @@ RMTP.views.advancing = function (el, params, query) {
       ? (summary.outstanding.length + ' Outstanding (' + summary.overdue.length + ' Overdue)')
       : (hasOutstanding
         ? (summary.outstanding.length + ' Outstanding')
-        : 'All Answered');
+        : 'All Solved');
     const statusCls = hasOverdue ? 'text-danger' : (hasOutstanding ? 'text-warning' : 'text-ok');
     return (
       '<div class="mt-2.5 pt-2.5 border-t border-line/60" onclick="event.stopPropagation()">' +
@@ -2603,7 +2604,7 @@ RMTP.views.advancing = function (el, params, query) {
             const overdue = isHiresTaskOverdue(h);
             const stLabel = overdue
               ? 'Overdue'
-              : (outstanding ? ('Outstanding \u00b7 ' + (meta.hiresStatus || 'Open')) : 'Answered');
+              : (outstanding ? ('Outstanding \u00b7 ' + ((RMTP.hires && RMTP.hires.statusLabel) ? RMTP.hires.statusLabel(meta.hiresStatus || 'Open') : (meta.hiresStatus || 'Open'))) : 'Solved');
             const stCls = overdue ? 'text-danger font-semibold' : (outstanding ? 'text-warning font-semibold' : 'text-ok font-medium');
             return (
               '<div class="py-1 flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-xs">' +

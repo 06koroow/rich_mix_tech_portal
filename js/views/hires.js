@@ -27,6 +27,22 @@ window.RMTP = window.RMTP || {};
   const STATUSES = ['Open', 'Awaiting Tech', 'Awaiting Hires', 'Answered'];
   const META_CACHE_KEY = 'hires_meta_cache';
 
+  // Stored status values are unchanged (other views and old rows use them);
+  // the desk shows them with ticket-desk names.
+  const STATUS_LABELS = {
+    'Open': 'New',              // nobody on the tech side has picked it up yet
+    'Awaiting Tech': 'Open',    // tech team is working on it
+    'Awaiting Hires': 'Pending', // waiting on the Hires team
+    'Answered': 'Solved'
+  };
+  const STATUS_HELP = {
+    'Open': 'New — not picked up by the tech team yet',
+    'Awaiting Tech': 'Open — tech team is working on it',
+    'Awaiting Hires': 'Pending — waiting on a reply from Hires',
+    'Answered': 'Solved — reopens automatically if anyone replies'
+  };
+  function statusLabel(s) { return STATUS_LABELS[s] || s; }
+
   const URGENCY_WEIGHT = { Urgent: 0, High: 1, Medium: 2, Low: 3 };
   const STATUS_WEIGHT = { 'Open': 0, 'Awaiting Tech': 1, 'Awaiting Hires': 2, 'Answered': 3 };
 
@@ -84,6 +100,23 @@ window.RMTP = window.RMTP || {};
     store.write(META_CACHE_KEY, cache);
   }
 
+  // taskId -> thread meta across all advancing events. Built once and thrown
+  // away whenever advancing changes (was a full scan of every event for
+  // every getMeta call, many times per render).
+  let threadIndex = null;
+  if (store.onChange) store.onChange((name) => { if (name === 'advancing') threadIndex = null; });
+  function getThreadIndex() {
+    if (threadIndex) return threadIndex;
+    threadIndex = new Map();
+    (store.all('advancing') || []).forEach((ev) => {
+      const threads = ev && ev.production_package && ev.production_package.hiresThreads;
+      if (threads && typeof threads === 'object') {
+        Object.keys(threads).forEach((id) => { if (!threadIndex.has(id) && threads[id]) threadIndex.set(id, threads[id]); });
+      }
+    });
+    return threadIndex;
+  }
+
   function getAdvancingThreadMeta(taskId, linkedEventId) {
     if (!taskId) return null;
     if (linkedEventId) {
@@ -91,13 +124,7 @@ window.RMTP = window.RMTP || {};
       const threads = ev && ev.production_package && ev.production_package.hiresThreads;
       if (threads && threads[taskId]) return threads[taskId];
     }
-    const allAdv = store.all('advancing') || [];
-    for (let i = 0; i < allAdv.length; i++) {
-      const ev = allAdv[i];
-      const threads = ev && ev.production_package && ev.production_package.hiresThreads;
-      if (threads && threads[taskId]) return threads[taskId];
-    }
-    return null;
+    return getThreadIndex().get(taskId) || null;
   }
 
   function isTaskCompletedStatus(status) {
@@ -127,6 +154,7 @@ window.RMTP = window.RMTP || {};
             authorName: r.authorName || 'Team Member',
             authorRole: r.authorRole || '',
             isHires: !!r.isHires,
+            isInternal: !!r.isInternal,
             body: String(r.body || ''),
             createdAt: r.createdAt || new Date().toISOString()
           }))
@@ -250,8 +278,7 @@ window.RMTP = window.RMTP || {};
     const u = user || (auth && auth.current ? auth.current() : null);
     const items = all().filter((t) => !isCompletedOrAnswered(t));
     if (u && auth && auth.isHiresTeam && auth.isHiresTeam(u)) {
-      const awaitingHires = items.filter((t) => getMeta(t).hiresStatus === 'Awaiting Hires').length;
-      return awaitingHires > 0 ? awaitingHires : items.length;
+      return items.filter((t) => getMeta(t).hiresStatus === 'Awaiting Hires').length;
     }
     return items.filter((t) => {
       const st = getMeta(t).hiresStatus;
@@ -391,7 +418,10 @@ window.RMTP = window.RMTP || {};
     return record;
   }
 
-  function addReply(taskId, bodyText, nextHiresStatus) {
+  // opts.internal: a tech-only note. Hidden from the Hires team, and it
+  // doesn't change the ticket's status or owner.
+  function addReply(taskId, bodyText, nextHiresStatus, opts) {
+    const internal = !!(opts && opts.internal);
     const body = String(bodyText || '').trim();
     if (!taskId || !body) return null;
     const task = store.find('tasks', taskId);
@@ -409,13 +439,16 @@ window.RMTP = window.RMTP || {};
       authorName: me ? auth.displayName(me) : 'Team Member',
       authorRole: me ? (me.position || (isHiresUser ? 'Hires Team' : 'Tech')) : '',
       isHires: isHiresUser,
+      isInternal: internal && !isHiresUser,
       body: body,
       createdAt: nowIso
     };
 
-    const resolvedStatus = STATUSES.includes(nextHiresStatus)
-      ? nextHiresStatus
-      : (isHiresUser ? 'Awaiting Tech' : 'Awaiting Hires');
+    const resolvedStatus = reply.isInternal
+      ? meta.hiresStatus
+      : STATUSES.includes(nextHiresStatus)
+        ? nextHiresStatus
+        : (isHiresUser ? 'Awaiting Tech' : 'Awaiting Hires');
 
     const nextMeta = Object.assign({}, meta, {
       hiresStatus: resolvedStatus,
@@ -430,18 +463,19 @@ window.RMTP = window.RMTP || {};
       hiresMeta: nextMeta
     });
 
-    // If an eligible core tech (TM, Senior Tech, or Duty Tech) replies on an unassigned request, claim it automatically
-    if (!isHiresUser && me && !updated.assignedTechId && isEligibleHiresTech(me)) {
-      updated.assignedTechId = me.id;
-      updated.assignedTechName = auth.displayName(me);
-    }
-
-    if (nextTaskStatus === 'Completed') {
-      updated.completedBy = me ? auth.displayName(me) : 'Tech';
-      updated.completedAt = nowIso;
-    } else {
-      delete updated.completedBy;
-      delete updated.completedAt;
+    if (!reply.isInternal) {
+      // An eligible core tech (TM, Senior Tech, Duty Tech) replying on an unassigned request claims it
+      if (!isHiresUser && me && !updated.assignedTechId && isEligibleHiresTech(me)) {
+        updated.assignedTechId = me.id;
+        updated.assignedTechName = auth.displayName(me);
+      }
+      if (nextTaskStatus === 'Completed') {
+        updated.completedBy = me ? auth.displayName(me) : 'Tech';
+        updated.completedAt = nowIso;
+      } else {
+        delete updated.completedBy;
+        delete updated.completedAt;
+      }
     }
 
     store.upsert('tasks', updated);
@@ -562,6 +596,47 @@ window.RMTP = window.RMTP || {};
     if (RMTP.syncSb && RMTP.syncSb.drain) RMTP.syncSb.drain();
   }
 
+  // Replies a given user may see (Hires never sees internal notes).
+  function visibleReplies(meta, user) {
+    const hiresUser = !!(user && auth.isHiresTeam && auth.isHiresTeam(user));
+    return (meta.replies || []).filter((r) => !(hiresUser && r.isInternal));
+  }
+
+  /* ---- Unread tracking (per device): ticket id -> last time I opened it ---- */
+  const SEEN_KEY = 'hires_seen';
+  function readSeen() {
+    const raw = store.read(SEEN_KEY, null);
+    return (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : null;
+  }
+  function markSeen(taskId) {
+    if (!taskId) return;
+    const seen = readSeen() || {};
+    seen[taskId] = Date.now();
+    store.write(SEEN_KEY, seen);
+  }
+  // First use on this device: treat everything that exists now as read,
+  // so the desk doesn't open with every ticket flagged.
+  function ensureSeenBaseline(list) {
+    if (readSeen()) return;
+    const now = Date.now();
+    const seen = {};
+    list.forEach((t) => { seen[t.id] = now; });
+    store.write(SEEN_KEY, seen);
+  }
+  // Something happened, by someone else, since I last opened this ticket.
+  function isUnread(task, user) {
+    const seen = readSeen();
+    if (!seen || !user) return false;
+    const lastSeen = Number(seen[task.id] || 0);
+    const meta = getMeta(task);
+    const mine = (r) => r.authorId && r.authorId === user.id;
+    const others = visibleReplies(meta, user).filter((r) => !mine(r));
+    const lastOther = others.length ? new Date(others[others.length - 1].createdAt).getTime() : 0;
+    const createdByOther = !(meta.reportedById && meta.reportedById === user.id);
+    const created = createdByOther ? Number(new Date(task.createdAt).getTime() || task.createdAt || 0) : 0;
+    return Math.max(lastOther || 0, created || 0) > lastSeen;
+  }
+
   /* ---- Formatting & Visual Helpers (Zero-Pill Unboxed Discipline) ---- */
   function statusTextClass(hiresStatus) {
     switch (hiresStatus) {
@@ -613,6 +688,7 @@ window.RMTP = window.RMTP || {};
       const aDone = ma.hiresStatus === 'Answered' ? 1 : 0;
       const bDone = mb.hiresStatus === 'Answered' ? 1 : 0;
       if (aDone !== bDone) return aDone - bDone;
+      if (aDone) return (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0);
 
       // Overdue open requests float to the top
       if (!aDone) {
@@ -1104,6 +1180,7 @@ window.RMTP = window.RMTP || {};
     function paint() {
       const requests = sortRequests(forEvents(eventIds));
       const openReqs = requests.filter((r) => getMeta(r).hiresStatus !== 'Answered');
+      const me = auth.current();
 
       container.innerHTML =
         '<div class="space-y-3">' +
@@ -1139,14 +1216,15 @@ window.RMTP = window.RMTP || {};
                 const meta = getMeta(t);
                 const isAnswered = meta.hiresStatus === 'Answered';
                 const due = replyByInfo(t.dueDate, isAnswered);
-                const lastReply = meta.replies.length ? meta.replies[meta.replies.length - 1] : null;
+                const shown = visibleReplies(meta, me);
+                const lastReply = shown.length ? shown[shown.length - 1] : null;
                 return (
                   '<div class="p-3 space-y-2" data-ev-hires-item="' + ui.esc(t.id) + '">' +
                     '<div class="flex items-start justify-between gap-3">' +
                       '<div class="min-w-0 flex-1">' +
                         '<div class="flex items-center gap-2 flex-wrap">' +
                           '<span class="font-semibold text-xs text-ink">' + ui.esc(t.title) + '</span>' +
-                          '<span class="text-[11px] font-semibold ' + statusTextClass(meta.hiresStatus) + '">' + ui.esc(meta.hiresStatus) + '</span>' +
+                          '<span class="text-[11px] font-semibold ' + statusTextClass(meta.hiresStatus) + '" title="' + ui.esc(STATUS_HELP[meta.hiresStatus] || '') + '">' + ui.esc(statusLabel(meta.hiresStatus)) + '</span>' +
                         '</div>' +
                         '<div class="text-[11px] text-muted mt-0.5 flex items-center gap-1.5 flex-wrap">' +
                           '<span>' + ui.esc(meta.requestType) + '</span>' +
@@ -1167,9 +1245,9 @@ window.RMTP = window.RMTP || {};
                       '<div class="pl-3 border-l border-line text-[11px] text-ink/85 space-y-0.5">' +
                         '<div class="text-muted">' +
                           '<strong class="text-ink">' + ui.esc(lastReply.authorName) + '</strong>' +
-                          ' (' + (lastReply.isHires ? 'Hires Team' : (lastReply.authorRole || 'Tech')) + ')' +
+                          ' (' + (lastReply.isInternal ? 'Internal note' : lastReply.isHires ? 'Hires Team' : (lastReply.authorRole || 'Tech')) + ')' +
                           ' \u00b7 <span class="font-mono">' + ui.esc(formatTimestamp(lastReply.createdAt)) + '</span>' +
-                          (meta.replies.length > 1 ? ' \u00b7 ' + meta.replies.length + ' replies' : '') +
+                          (shown.length > 1 ? ' \u00b7 ' + shown.length + ' replies' : '') +
                         '</div>' +
                         '<div class="whitespace-pre-wrap">' + ui.esc(lastReply.body) + '</div>' +
                       '</div>'
@@ -1180,7 +1258,7 @@ window.RMTP = window.RMTP || {};
                       '<input type="text" data-ev-quick-reply-input="' + ui.esc(t.id) + '" class="field !py-1.5 text-xs flex-1" placeholder="' + (isHires ? 'Add a follow-up reply to Tech\u2026' : 'Write a quick technical reply\u2026') + '" />' +
                       '<button type="button" data-ev-quick-reply-send="' + ui.esc(t.id) + '" class="btn btn-ghost !py-1.5 !px-2.5 text-xs border border-line shrink-0">Reply</button>' +
                       (!isHires && !isAnswered ? (
-                        '<button type="button" data-ev-quick-answer="' + ui.esc(t.id) + '" class="btn btn-ghost !py-1.5 !px-2.5 text-xs text-ok border border-line shrink-0" title="Mark as Answered">Answer</button>'
+                        '<button type="button" data-ev-quick-answer="' + ui.esc(t.id) + '" class="btn btn-ghost !py-1.5 !px-2.5 text-xs text-ok border border-line shrink-0" title="Send (optional) reply and mark Solved">Solve</button>'
                       ) : '') +
                     '</div>' +
                   '</div>'
@@ -1238,7 +1316,7 @@ window.RMTP = window.RMTP || {};
           } else {
             updateStatus(tid, 'Answered');
           }
-          ui.toast('Marked as Answered.', 'ok');
+          ui.toast('Marked as Solved.', 'ok');
           paint();
           if (typeof onChanged === 'function') onChanged();
         });
@@ -1261,8 +1339,12 @@ window.RMTP = window.RMTP || {};
       eventFilter: 'all',
       search: '',
       selectedId: null,
-      mobileDetailOpen: false
+      mobileDetailOpen: false,
+      drafts: {},              // ticket id -> unsent reply text
+      composeMode: 'public'    // 'public' | 'internal' (tech only)
     });
+    state.drafts = state.drafts || {};
+    state.composeMode = state.composeMode || 'public';
 
     // Apply deep-link query parameters
     if (query && query.id) {
@@ -1285,12 +1367,25 @@ window.RMTP = window.RMTP || {};
 
     const shouldAutoCreate = !!(query && query.new === '1');
 
+    function isMyRequest(t) {
+      if (!me) return false;
+      const meta = getMeta(t);
+      return (meta.reportedById && meta.reportedById === me.id) ||
+        String(t.reportedBy || '').toLowerCase() === auth.displayName(me).toLowerCase();
+    }
+
     function getFilteredList(allReqs) {
       const today = todayIso();
       let list = allReqs.slice();
 
       if (state.statusTab === 'open') {
         list = list.filter((t) => !isCompletedOrAnswered(t));
+      } else if (state.statusTab === 'mine') {
+        list = list.filter((t) => !isCompletedOrAnswered(t) && me && t.assignedTechId === me.id);
+      } else if (state.statusTab === 'unassigned') {
+        list = list.filter((t) => !isCompletedOrAnswered(t) && !t.assignedTechId);
+      } else if (state.statusTab === 'myreq') {
+        list = list.filter((t) => !isCompletedOrAnswered(t) && isMyRequest(t));
       } else if (state.statusTab === 'overdue') {
         list = list.filter((t) => !isCompletedOrAnswered(t) && t.dueDate && normDate(t.dueDate) <= today);
       } else if (state.statusTab === 'Awaiting Tech') {
@@ -1322,7 +1417,7 @@ window.RMTP = window.RMTP || {};
         list = list.filter((t) => {
           const meta = getMeta(t);
           const ev = t.linkedEventId ? store.find('advancing', t.linkedEventId) : null;
-          const replyText = (meta.replies || []).map((r) => r.body + ' ' + r.authorName).join(' ');
+          const replyText = visibleReplies(meta, me).map((r) => r.body + ' ' + r.authorName).join(' ');
           const haystack = [
             t.title, t.description, t.space, t.filmTitle, t.reportedBy, t.assignedTechName,
             ev ? ev.name : '', meta.requestType, meta.hireRef, meta.clientNotes, replyText
@@ -1347,11 +1442,11 @@ window.RMTP = window.RMTP || {};
             '</h2>' +
             '<p class="text-xs text-muted mt-1 max-w-sm leading-relaxed">' +
               (showAnsweredShortcut
-                ? 'Completed requests are archived under Answered unless a follow-up reply is added.'
+                ? 'Solved requests move to the Solved view, and reopen automatically if anyone replies.'
                 : 'Pick a thread from the queue to review event context, Artifax references, and replies \u2014 or submit a new request for an upcoming hire.') +
             '</p>' +
             (showAnsweredShortcut
-              ? '<button type="button" id="hires-jump-answered" class="btn btn-ghost text-xs mt-4 border border-line">View Answered (' + answeredCount + ')</button>'
+              ? '<button type="button" id="hires-jump-answered" class="btn btn-ghost text-xs mt-4 border border-line">View Solved (' + answeredCount + ')</button>'
               : '') +
           '</div>'
         );
@@ -1368,6 +1463,9 @@ window.RMTP = window.RMTP || {};
       const techUsers = !isHires ? getTechUsers() : [];
       const allowEdit = canEditRequest(selected, me);
       const allowDelete = canDeleteRequest(selected, me);
+      const replies = visibleReplies(meta, me);
+      const internalMode = !isHires && state.composeMode === 'internal';
+      const draft = state.drafts[selected.id] || '';
 
       return (
         '<div class="panel flex flex-col min-h-[520px] lg:min-h-[620px] overflow-hidden">' +
@@ -1376,7 +1474,7 @@ window.RMTP = window.RMTP || {};
             '<button type="button" id="hires-mobile-back" class="text-xs font-medium text-muted hover:text-ink flex items-center gap-1.5">' +
               ui.icon('arrowL', 'w-3.5 h-3.5') + '<span>Back to Queue</span>' +
             '</button>' +
-            '<span class="text-[11px] font-semibold ' + statusTextClass(meta.hiresStatus) + '">' + ui.esc(meta.hiresStatus) + '</span>' +
+            '<span class="text-[11px] font-semibold ' + statusTextClass(meta.hiresStatus) + '">' + ui.esc(statusLabel(meta.hiresStatus)) + '</span>' +
           '</div>' +
 
           // Event Context Strip
@@ -1407,7 +1505,7 @@ window.RMTP = window.RMTP || {};
             '<div class="flex items-start justify-between gap-3">' +
               '<div class="min-w-0 flex-1">' +
                 '<div class="flex items-center gap-2 flex-wrap text-[11px] text-muted mb-1">' +
-                  '<span class="font-semibold uppercase tracking-wider ' + statusTextClass(meta.hiresStatus) + '">' + ui.esc(meta.hiresStatus) + '</span>' +
+                  '<span class="font-semibold uppercase tracking-wider ' + statusTextClass(meta.hiresStatus) + '" title="' + ui.esc(STATUS_HELP[meta.hiresStatus] || '') + '">' + ui.esc(statusLabel(meta.hiresStatus)) + '</span>' +
                   '<span aria-hidden="true">\u00b7</span>' +
                   '<span class="text-ink/80 font-medium">' + ui.esc(meta.requestType) + '</span>' +
                   '<span aria-hidden="true">\u00b7</span>' +
@@ -1452,12 +1550,14 @@ window.RMTP = window.RMTP || {};
                 (!isHires ? (
                   '<label for="hires-status-select" class="text-[11px] text-muted">Status:</label>' +
                   '<select id="hires-status-select" class="field !py-1 !px-2 text-xs !w-auto">' +
-                    STATUSES.map((st) => '<option value="' + ui.esc(st) + '" ' + (meta.hiresStatus === st ? 'selected' : '') + '>' + ui.esc(st) + '</option>').join('') +
+                    STATUSES.map((st) => '<option value="' + ui.esc(st) + '" title="' + ui.esc(STATUS_HELP[st]) + '" ' + (meta.hiresStatus === st ? 'selected' : '') + '>' + ui.esc(statusLabel(st)) + '</option>').join('') +
                   '</select>'
                 ) : (
                   isAnswered ? (
                     '<button type="button" id="hires-reopen-btn" class="btn btn-ghost !py-1 !px-2.5 text-xs border border-line">Reopen Request</button>'
-                  ) : ''
+                  ) : (
+                    '<button type="button" id="hires-solve-btn" class="btn btn-ghost !py-1 !px-2.5 text-xs border border-line text-ok" title="Close this request \u2014 it reopens if anyone replies">Mark as Solved</button>'
+                  )
                 )) +
               '</div>' +
             '</div>' +
@@ -1485,22 +1585,22 @@ window.RMTP = window.RMTP || {};
             '<div class="space-y-3 pt-3 border-t border-line">' +
               '<div class="flex items-center justify-between">' +
                 '<span class="eyebrow">Conversation Thread</span>' +
-                '<span class="text-[11px] font-mono tabular-nums text-muted">' + meta.replies.length + (meta.replies.length === 1 ? ' reply' : ' replies') + '</span>' +
+                '<span class="text-[11px] font-mono tabular-nums text-muted">' + replies.length + (replies.length === 1 ? ' reply' : ' replies') + '</span>' +
               '</div>' +
 
-              (meta.replies.length === 0 ? (
+              (replies.length === 0 ? (
                 '<p class="text-xs text-muted py-3">No replies yet. Use the composer below to respond or ask a clarifying question.</p>'
               ) : (
                 '<div class="space-y-2.5">' +
-                  meta.replies.map((r) => {
-                    const roleTag = r.isHires ? 'Hires Team' : (r.authorRole || 'Technical Team');
+                  replies.map((r) => {
+                    const roleTag = r.isInternal ? 'Internal note \u00b7 not visible to Hires' : r.isHires ? 'Hires Team' : (r.authorRole || 'Technical Team');
                     return (
-                      '<div class="p-3.5 rounded-lg border ' + (r.isHires ? 'bg-panel2/30 border-line' : 'bg-panel2/75 border-line') + '">' +
+                      '<div class="p-3.5 rounded-lg border ' + (r.isInternal ? 'bg-amber-500/10 border-amber-500/30' : r.isHires ? 'bg-panel2/30 border-line' : 'bg-panel2/75 border-line') + '">' +
                         '<div class="flex items-center justify-between gap-2 text-[11px] mb-1.5">' +
                           '<div class="flex items-center gap-1.5 min-w-0">' +
                             '<span class="font-semibold text-ink truncate">' + ui.esc(r.authorName) + '</span>' +
                             '<span class="text-muted" aria-hidden="true">\u00b7</span>' +
-                            '<span class="' + (r.isHires ? 'text-info font-medium' : 'text-ok font-medium') + '">' + ui.esc(roleTag) + '</span>' +
+                            '<span class="' + (r.isInternal ? 'text-amber-400 font-medium' : r.isHires ? 'text-info font-medium' : 'text-ok font-medium') + '">' + ui.esc(roleTag) + '</span>' +
                           '</div>' +
                           '<span class="font-mono tabular-nums text-muted shrink-0">' + ui.esc(formatTimestamp(r.createdAt)) + '</span>' +
                         '</div>' +
@@ -1513,30 +1613,41 @@ window.RMTP = window.RMTP || {};
             '</div>' +
           '</div>' +
 
-          // Sticky Reply Composer
-          '<div class="px-5 py-3.5 border-t border-line bg-panel2/40 space-y-2.5">' +
-            '<textarea id="hires-reply-input" rows="2" class="field text-xs leading-relaxed" placeholder="' +
+          // Sticky Reply Composer (public reply / internal note)
+          '<div class="px-5 py-3.5 border-t border-line space-y-2.5 ' + (internalMode ? 'bg-amber-500/10' : 'bg-panel2/40') + '">' +
+            (!isHires ? (
+              '<div class="flex items-center gap-1 text-xs">' +
+                '<button type="button" data-compose-mode="public" class="px-2.5 py-1 rounded-md font-medium ' + (!internalMode ? 'bg-panel text-ink border border-line' : 'text-muted hover:text-ink') + '">Public reply</button>' +
+                '<button type="button" data-compose-mode="internal" class="px-2.5 py-1 rounded-md font-medium ' + (internalMode ? 'bg-amber-500/20 text-amber-300 border border-amber-500/30' : 'text-muted hover:text-ink') + '">Internal note</button>' +
+              '</div>'
+            ) : '') +
+            '<textarea id="hires-reply-input" rows="3" class="field text-xs leading-relaxed" placeholder="' +
               (isHires
                 ? 'Reply with extra client details or follow-up questions\u2026'
-                : 'Write your technical answer, quote check, or follow-up question for Hires\u2026') +
-            '"></textarea>' +
+                : internalMode
+                  ? 'Note for the tech team only \u2014 Hires won\u2019t see this\u2026'
+                  : 'Reply to Hires\u2026') +
+            '">' + ui.esc(draft) + '</textarea>' +
             '<div class="flex items-center justify-between gap-2 flex-wrap">' +
               '<span class="text-[11px] text-muted">' +
                 (isHires
-                  ? 'Posting a reply notifies the technical team and sets status to Awaiting Tech.'
-                  : 'Ctrl/Cmd + Enter to send quickly.') +
+                  ? 'Sending a reply passes it back to the tech team (status Open).'
+                  : internalMode
+                    ? 'Internal notes don\u2019t change the status.'
+                    : 'Ctrl/Cmd + Enter sends as Pending.') +
               '</span>' +
-              '<div class="flex items-center gap-2">' +
-                (!isHires ? (
-                  '<button type="button" id="hires-reply-await-hires" class="btn btn-ghost !py-1.5 !px-3 text-xs border border-line">' +
-                    'Send &amp; Request Info' +
-                  '</button>' +
-                  '<button type="button" id="hires-reply-answer" class="btn btn-primary !py-1.5 !px-3 text-xs font-semibold flex items-center gap-1.5">' +
-                    ui.icon('check', 'w-3.5 h-3.5') + '<span>Reply &amp; Mark Answered</span>' +
-                  '</button>'
-                ) : (
+              '<div class="flex items-center gap-2 flex-wrap">' +
+                (isHires ? (
                   '<button type="button" id="hires-reply-send" class="btn btn-primary !py-1.5 !px-3 text-xs font-semibold flex items-center gap-1.5">' +
                     ui.icon('send', 'w-3.5 h-3.5') + '<span>Send Reply</span>' +
+                  '</button>'
+                ) : internalMode ? (
+                  '<button type="button" id="hires-note-send" class="btn btn-primary !py-1.5 !px-3 text-xs font-semibold">Add internal note</button>'
+                ) : (
+                  '<button type="button" id="hires-reply-open" class="btn btn-ghost !py-1.5 !px-3 text-xs border border-line" title="Reply and keep working on it">Send as Open</button>' +
+                  '<button type="button" id="hires-reply-await-hires" class="btn btn-ghost !py-1.5 !px-3 text-xs border border-line" title="Reply and wait for Hires">Send as Pending</button>' +
+                  '<button type="button" id="hires-reply-answer" class="btn btn-primary !py-1.5 !px-3 text-xs font-semibold flex items-center gap-1.5" title="Reply and close">' +
+                    ui.icon('check', 'w-3.5 h-3.5') + '<span>Send as Solved</span>' +
                   '</button>'
                 )) +
               '</div>' +
@@ -1558,6 +1669,7 @@ window.RMTP = window.RMTP || {};
       const overdueCount = openReqs.filter((t) => t.dueDate && normDate(t.dueDate) <= today).length;
       const answeredCount = allReqs.length - openReqs.length;
 
+      ensureSeenBaseline(allReqs);
       const filtered = getFilteredList(allReqs);
 
       // Keep selection strictly scoped to the active view's filtered queue
@@ -1588,12 +1700,22 @@ window.RMTP = window.RMTP || {};
 
       const hasFilters = state.typeFilter !== 'all' || state.urgencyFilter !== 'all' || state.eventFilter !== 'all' || !!(state.search || '').trim();
 
-      const statusTabs = [
-        { id: 'open',           label: 'All Open',       count: openReqs.length },
-        { id: 'Awaiting Tech',  label: 'Awaiting Tech',  count: awaitingTechCount },
-        { id: 'Awaiting Hires', label: 'Awaiting Hires', count: awaitingHiresCount },
-        { id: 'Answered',       label: 'Answered',       count: answeredCount },
-      ];
+      const mineCount = openReqs.filter((t) => me && t.assignedTechId === me.id).length;
+      const unassignedCount = openReqs.filter((t) => !t.assignedTechId).length;
+      const myReqCount = openReqs.filter(isMyRequest).length;
+      // Ticket-desk views: personal queues first, then the shared ones.
+      const statusTabs = (isHires ? [
+        { id: 'myreq',          label: 'My requests',          count: myReqCount },
+        { id: 'Awaiting Hires', label: 'Pending (needs you)',  count: awaitingHiresCount },
+        { id: 'open',           label: 'All unsolved',         count: openReqs.length },
+        { id: 'Answered',       label: 'Solved',               count: answeredCount },
+      ] : [
+        { id: 'mine',           label: 'Mine',                 count: mineCount },
+        { id: 'unassigned',     label: 'Unassigned',           count: unassignedCount },
+        { id: 'open',           label: 'All unsolved',         count: openReqs.length },
+        { id: 'Awaiting Hires', label: 'Pending',              count: awaitingHiresCount },
+        { id: 'Answered',       label: 'Solved',               count: answeredCount },
+      ]);
 
       el.innerHTML =
         '<div class="view-enter space-y-4">' +
@@ -1618,11 +1740,11 @@ window.RMTP = window.RMTP || {};
           // Flat Hairline Summary Strip (interactive KPI filters)
           '<div class="grid grid-cols-2 lg:grid-cols-4 border border-line rounded-xl bg-panel divide-y lg:divide-y-0 lg:divide-x divide-line overflow-hidden">' +
             '<button type="button" data-kpi-tab="Awaiting Tech" class="p-3.5 text-left hover:bg-panel2/50 transition-colors ' + (state.statusTab === 'Awaiting Tech' ? 'bg-panel2/70' : '') + '">' +
-              '<span class="block text-[11px] uppercase tracking-wider font-medium text-muted">Needs Tech Reply</span>' +
+              '<span class="block text-[11px] uppercase tracking-wider font-medium text-muted">New + Open (needs tech)</span>' +
               '<span class="block font-mono tabular-nums text-2xl font-semibold mt-1 ' + (awaitingTechCount > 0 ? 'text-amber-400' : 'text-ink') + '">' + awaitingTechCount + '</span>' +
             '</button>' +
             '<button type="button" data-kpi-tab="Awaiting Hires" class="p-3.5 text-left hover:bg-panel2/50 transition-colors ' + (state.statusTab === 'Awaiting Hires' ? 'bg-panel2/70' : '') + '">' +
-              '<span class="block text-[11px] uppercase tracking-wider font-medium text-muted">Waiting on Hires</span>' +
+              '<span class="block text-[11px] uppercase tracking-wider font-medium text-muted">Pending (waiting on Hires)</span>' +
               '<span class="block font-mono tabular-nums text-2xl font-semibold mt-1 ' + (awaitingHiresCount > 0 ? 'text-info' : 'text-ink') + '">' + awaitingHiresCount + '</span>' +
             '</button>' +
             '<button type="button" data-kpi-tab="overdue" class="p-3.5 text-left hover:bg-panel2/50 transition-colors ' + (state.statusTab === 'overdue' ? 'bg-panel2/70' : '') + '">' +
@@ -1630,7 +1752,7 @@ window.RMTP = window.RMTP || {};
               '<span class="block font-mono tabular-nums text-2xl font-semibold mt-1 ' + (overdueCount > 0 ? 'text-danger' : 'text-ink') + '">' + overdueCount + '</span>' +
             '</button>' +
             '<button type="button" data-kpi-tab="Answered" class="p-3.5 text-left hover:bg-panel2/50 transition-colors ' + (state.statusTab === 'Answered' ? 'bg-panel2/70' : '') + '">' +
-              '<span class="block text-[11px] uppercase tracking-wider font-medium text-muted">Answered</span>' +
+              '<span class="block text-[11px] uppercase tracking-wider font-medium text-muted">Solved</span>' +
               '<span class="block font-mono tabular-nums text-2xl font-semibold mt-1 text-ok">' + answeredCount + '</span>' +
             '</button>' +
           '</div>' +
@@ -1695,11 +1817,11 @@ window.RMTP = window.RMTP || {};
                 '</div>' +
                 (filtered.length === 0 ? (
                   '<div class="p-8 text-center space-y-2">' +
-                    '<p class="text-sm font-medium text-ink">' + (allReqs.length === 0 ? 'No hires requests yet' : 'No matching requests') + '</p>' +
+                    '<p class="text-sm font-medium text-ink">' + (allReqs.length === 0 ? 'No hires requests yet' : state.statusTab === 'mine' ? 'Nothing assigned to you' : state.statusTab === 'unassigned' ? 'Every unsolved request has an owner' : 'No matching requests') + '</p>' +
                     '<p class="text-xs text-muted max-w-xs mx-auto leading-relaxed">' +
                       (allReqs.length === 0
                         ? 'Submit your first event question, quote check, or technical task to collaborate with the Rich Mix technical team.'
-                        : 'Try clearing one of the active status or event filters.') +
+                        : (state.statusTab === 'mine' || state.statusTab === 'unassigned' || state.statusTab === 'myreq') ? 'Check All unsolved for the rest of the queue.' : 'Try clearing one of the active status or event filters.') +
                     '</p>' +
                     (allReqs.length === 0 ? (
                       '<button type="button" id="hires-empty-new" class="btn btn-primary text-xs mt-2">+ New Hires Request</button>'
@@ -1711,6 +1833,8 @@ window.RMTP = window.RMTP || {};
                       const meta = getMeta(t);
                       const isSel = selected && selected.id === t.id;
                       const isDone = meta.hiresStatus === 'Answered';
+                      const unread = !isSel && isUnread(t, me);
+                      const replyCount = visibleReplies(meta, me).length;
                       const due = replyByInfo(t.dueDate, isDone);
                       const ev = t.linkedEventId ? store.find('advancing', t.linkedEventId) : null;
                       const evTitle = ev ? ev.name : (t.filmTitle || 'General Hires');
@@ -1720,8 +1844,11 @@ window.RMTP = window.RMTP || {};
                         '<button type="button" data-select-hires="' + ui.esc(t.id) + '" class="w-full text-left px-4 py-3 transition-colors block ' +
                           (isSel ? 'bg-panel2' : 'hover:bg-panel2/50') + '">' +
                           '<div class="flex items-start justify-between gap-2">' +
-                            '<span class="font-medium text-sm leading-snug ' + (isSel ? 'text-ink' : 'text-ink/90') + ' line-clamp-2">' + ui.esc(t.title) + '</span>' +
-                            '<span class="text-[11px] font-semibold shrink-0 ' + statusTextClass(meta.hiresStatus) + '">' + ui.esc(meta.hiresStatus) + '</span>' +
+                            '<span class="text-sm leading-snug line-clamp-2 ' + (unread ? 'font-semibold text-ink' : isSel ? 'font-medium text-ink' : 'font-medium text-ink/90') + '">' +
+                              (unread ? '<span class="inline-block w-2 h-2 rounded-full bg-accent mr-1.5 align-middle" title="New activity since you last opened this"></span>' : '') +
+                              ui.esc(t.title) +
+                            '</span>' +
+                            '<span class="text-[11px] font-semibold shrink-0 ' + statusTextClass(meta.hiresStatus) + '">' + ui.esc(statusLabel(meta.hiresStatus)) + '</span>' +
                           '</div>' +
 
                           '<div class="text-xs text-muted mt-1 truncate">' +
@@ -1739,7 +1866,7 @@ window.RMTP = window.RMTP || {};
                             '</div>' +
                             '<div class="flex items-center gap-2 shrink-0 font-mono tabular-nums">' +
                               (t.assignedTechName ? '<span class="font-sans text-muted truncate max-w-[90px]">' + ui.esc(t.assignedTechName.split(' ')[0]) + '</span>' : '') +
-                              (meta.replies.length ? '<span class="text-muted">' + meta.replies.length + ' rep</span>' : '') +
+                              (replyCount ? '<span class="text-muted">' + replyCount + ' rep</span>' : '') +
                             '</div>' +
                           '</div>' +
                         '</button>'
@@ -1794,15 +1921,19 @@ window.RMTP = window.RMTP || {};
       // Wire search (preserve caret without full page flash)
       const searchEl = el.querySelector('#hires-search');
       if (searchEl) {
+        let searchTimer = null;
         searchEl.addEventListener('input', (e) => {
           state.search = e.target.value;
-          const pos = e.target.selectionStart;
-          render();
-          const nextInput = el.querySelector('#hires-search');
-          if (nextInput) {
-            nextInput.focus();
-            if (typeof pos === 'number') nextInput.setSelectionRange(pos, pos);
-          }
+          clearTimeout(searchTimer);
+          searchTimer = setTimeout(() => {   // re-filter once typing pauses, not every keystroke
+            const pos = searchEl.selectionStart;
+            render();
+            const nextInput = el.querySelector('#hires-search');
+            if (nextInput) {
+              nextInput.focus();
+              if (typeof pos === 'number') nextInput.setSelectionRange(pos, pos);
+            }
+          }, 180);
         });
       }
 
@@ -1856,6 +1987,26 @@ window.RMTP = window.RMTP || {};
 
       // Wire detail pane actions
       if (selected) {
+        markSeen(selected.id);
+
+        el.querySelectorAll('[data-compose-mode]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            state.composeMode = btn.getAttribute('data-compose-mode');
+            render();
+            const input = el.querySelector('#hires-reply-input');
+            if (input) { input.focus(); input.setSelectionRange(input.value.length, input.value.length); }
+          });
+        });
+
+        const solveBtn = el.querySelector('#hires-solve-btn');
+        if (solveBtn) {
+          solveBtn.addEventListener('click', () => {
+            updateStatus(selected.id, 'Answered');
+            if (state.statusTab !== 'Answered') { state.selectedId = null; state.mobileDetailOpen = false; }
+            ui.toast('Marked as Solved. Reply any time to reopen it.', 'ok');
+            render();
+          });
+        }
         const editBtn = el.querySelector('#hires-edit-btn');
         if (editBtn) {
           editBtn.addEventListener('click', () => {
@@ -1908,13 +2059,13 @@ window.RMTP = window.RMTP || {};
             if (nextStatus === 'Answered' && state.statusTab !== 'Answered') {
               state.selectedId = null;
               state.mobileDetailOpen = false;
-              ui.toast('Marked as Answered \u2014 moved to Answered.', 'ok');
+              ui.toast('Marked as Solved \u2014 moved to Solved.', 'ok');
             } else if (wasAnswered && nextStatus !== 'Answered' && state.statusTab === 'Answered') {
               state.statusTab = 'open';
               state.selectedId = selected.id;
-              ui.toast('Request reopened \u2014 moved back to All Open.', 'ok');
+              ui.toast('Request reopened \u2014 moved back to All unsolved.', 'ok');
             } else {
-              ui.toast('Status updated to ' + nextStatus + '.', 'ok');
+              ui.toast('Status set to ' + statusLabel(nextStatus) + '.', 'ok');
             }
             render();
           });
@@ -1926,24 +2077,40 @@ window.RMTP = window.RMTP || {};
             updateStatus(selected.id, 'Awaiting Tech');
             state.statusTab = 'open';
             state.selectedId = selected.id;
-            ui.toast('Request reopened \u2014 moved back to All Open.', 'ok');
+            ui.toast('Request reopened \u2014 moved back to All unsolved.', 'ok');
             render();
           });
         }
 
         const replyInput = el.querySelector('#hires-reply-input');
+        if (replyInput) {
+          // Keep unsent text per ticket, so switching tickets doesn't lose it
+          replyInput.addEventListener('input', () => {
+            if (replyInput.value) state.drafts[selected.id] = replyInput.value;
+            else delete state.drafts[selected.id];
+          });
+        }
+        function submitNote() {
+          const text = replyInput ? replyInput.value.trim() : '';
+          if (!text) { ui.toast('Write a note first.', 'info'); if (replyInput) replyInput.focus(); return; }
+          addReply(selected.id, text, null, { internal: true });
+          delete state.drafts[selected.id];
+          ui.toast('Internal note added (not visible to Hires).', 'ok');
+          render();
+        }
         function submitReply(targetStatus) {
           const text = replyInput ? replyInput.value.trim() : '';
           const wasAnswered = isCompletedOrAnswered(selected);
+          if (text) delete state.drafts[selected.id];
           if (!text) {
             if (targetStatus === 'Answered') {
               updateStatus(selected.id, 'Answered');
               if (state.statusTab !== 'Answered') {
                 state.selectedId = null;
                 state.mobileDetailOpen = false;
-                ui.toast('Marked as Answered \u2014 moved to Answered.', 'ok');
+                ui.toast('Marked as Solved \u2014 moved to Solved.', 'ok');
               } else {
-                ui.toast('Request marked as Answered.', 'ok');
+                ui.toast('Request marked as Solved.', 'ok');
               }
               render();
               return;
@@ -1956,19 +2123,25 @@ window.RMTP = window.RMTP || {};
           if (targetStatus === 'Answered' && state.statusTab !== 'Answered') {
             state.selectedId = null;
             state.mobileDetailOpen = false;
-            ui.toast('Reply posted & moved to Answered.', 'ok');
+            ui.toast('Reply sent & moved to Solved.', 'ok');
           } else if (wasAnswered && targetStatus !== 'Answered') {
             state.statusTab = 'open';
             state.selectedId = selected.id;
-            ui.toast('Follow-up added \u2014 moved back to All Open.', 'ok');
+            ui.toast('Follow-up added \u2014 reopened.', 'ok');
           } else {
-            ui.toast(targetStatus === 'Answered' ? 'Reply posted & marked Answered.' : 'Reply posted.', 'ok');
+            ui.toast('Reply sent \u2014 status ' + statusLabel(targetStatus) + '.', 'ok');
           }
           render();
         }
 
         const sendBtn = el.querySelector('#hires-reply-send');
         if (sendBtn) sendBtn.addEventListener('click', () => submitReply('Awaiting Tech'));
+
+        const openBtn = el.querySelector('#hires-reply-open');
+        if (openBtn) openBtn.addEventListener('click', () => submitReply('Awaiting Tech'));
+
+        const noteBtn = el.querySelector('#hires-note-send');
+        if (noteBtn) noteBtn.addEventListener('click', submitNote);
 
         const awaitHiresBtn = el.querySelector('#hires-reply-await-hires');
         if (awaitHiresBtn) awaitHiresBtn.addEventListener('click', () => submitReply('Awaiting Hires'));
@@ -1980,7 +2153,8 @@ window.RMTP = window.RMTP || {};
           replyInput.addEventListener('keydown', (e) => {
             if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
               e.preventDefault();
-              submitReply(isHires ? 'Awaiting Tech' : 'Awaiting Hires');
+              if (!isHires && state.composeMode === 'internal') submitNote();
+              else submitReply(isHires ? 'Awaiting Tech' : 'Awaiting Hires');
             }
           });
         }
@@ -2018,6 +2192,7 @@ window.RMTP = window.RMTP || {};
     saveRequest,
     addReply,
     updateStatus,
+    statusLabel,
     assignTech,
     deleteRequest,
     isEligibleHiresTech,

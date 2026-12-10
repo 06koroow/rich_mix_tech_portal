@@ -359,16 +359,12 @@ window.RMTP = window.RMTP || {};
      - assigned to someone else            -> the new owner
      Internal notes never email anyone. You're never emailed about your
      own actions. All best-effort: a failed email never blocks the desk. */
-  function techLeads() {
-    const leads = getTechUsers().filter((u) => {
-      const k = (auth.resolveUserRoleKey && auth.resolveUserRoleKey(u)) || '';
-      if (k) return k === 'Technical Manager' || k === 'Senior Tech';
-      return /technical manager|tech manager|senior tech/i.test(String(u.position || ''));
-    });
-    return leads.length ? leads : getTechUsers();
-  }
+  // Tech-side recipients for a ticket: whoever owns it or is tagged on it.
+  // A ticket nobody owns goes to the production inbox, not to every tech.
+  const HIRES_INBOX = 'production@richmix.org.uk';
   function techSide(task) {
-    return task.assignedTechId ? [task.assignedTechId] : techLeads().map((u) => u.id);
+    const people = [task.assignedTechId].concat(Array.isArray(task.taggedUserIds) ? task.taggedUserIds : []).filter(Boolean);
+    return people.length ? Array.from(new Set(people)) : [HIRES_INBOX];
   }
   function requesterOf(task) {
     const meta = getMeta(task);
@@ -480,7 +476,7 @@ window.RMTP = window.RMTP || {};
     if (!isEdit) {
       emailTicket(record, techSide(record), 'New request',
         'New Hires Desk request',
-        myName() + ' raised a new ' + nextMeta.requestType.toLowerCase() + (record.assignedTechId ? ' and assigned it to you.' : '. Nobody owns it yet.'),
+        myName() + ' raised a new ' + nextMeta.requestType.toLowerCase() + (record.assignedTechId ? ' and assigned it to you.' : '. Nobody owns it yet \u2014 assign a tech on the Hires Desk.'),
         record.description + (nextMeta.clientNotes ? '\n\nClient notes: ' + nextMeta.clientNotes : ''),
         record.assignedTechId ? 'hires_assigned' : 'hires_new');
     } else if (record.assignedTechId && record.assignedTechId !== existingTask.assignedTechId) {

@@ -201,7 +201,6 @@ RMTP.email = (function () {
      apply whichever screen triggered the email. Emails without a type here
      (account approved, shift reports) can't be switched off. */
   const TYPES = [
-    { id: 'hires_new',       group: 'Hires Desk',   label: 'New requests nobody owns yet', help: 'Sent to Technical Managers and Senior Techs.', who: 'leads' },
     { id: 'hires_assigned',  group: 'Hires Desk',   label: 'A request is assigned to me',  help: '', who: 'tech' },
     { id: 'hires_updates',   group: 'Hires Desk',   label: 'Updates on my requests',       help: 'Replies, solved and reopened, on tickets you raised or own.', who: 'all' },
     { id: 'task_assigned',   group: 'Jobs & Tasks', label: 'A task is assigned to me, or I\u2019m tagged', help: '', who: 'tech' },
@@ -229,10 +228,8 @@ RMTP.email = (function () {
     const hires = !!(auth.isHiresTeam && auth.isHiresTeam(user));
     const pos = String(user.position || '').toLowerCase();
     const approver = !!user.admin || /technical manager|tech manager/.test(pos);
-    const lead = approver || /senior tech/.test(pos);
     return TYPES.filter((t) => {
       if (t.who === 'approver') return approver;
-      if (t.who === 'leads') return lead && !hires;
       if (t.who === 'tech') return !hires;
       return true;
     });

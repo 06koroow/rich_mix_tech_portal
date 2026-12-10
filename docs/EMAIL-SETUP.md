@@ -9,8 +9,8 @@ The browser side is `js/email.js`.
 
 | When | Who gets it |
 |---|---|
-| Hires Desk: new request | Owner if set, else Technical Managers + Senior Techs (BCC) |
-| Hires Desk: Hires replies / reopens | Owner, else Technical Managers + Senior Techs |
+| Hires Desk: new request | Owner (or anyone tagged) if set, else production@richmix.org.uk |
+| Hires Desk: Hires replies / reopens / solves | Owner (or anyone tagged), else production@richmix.org.uk |
 | Hires Desk: tech replies (Open / Pending / Solved) | Person who raised it |
 | Hires Desk: assigned to someone | New owner |
 | Hires Desk: marked Solved (desk, Jobs & Tasks, or by Hires) | The other side |
@@ -48,7 +48,6 @@ only see the types that apply to them.
 
 | Setting | Covers |
 |---|---|
-| Hires Desk: new requests nobody owns yet | New-request emails to Technical Managers + Senior Techs |
 | Hires Desk: a request is assigned to me | Assigned / new request created already assigned to you |
 | Hires Desk: updates on my requests | Replies, solved, reopened |
 | Jobs & Tasks: assigned or tagged | Task assignment and tags |

@@ -23,7 +23,7 @@ select cron.schedule(
     url     := 'https://xumaqyrilbmskcvpmjmk.supabase.co/functions/v1/Email-Handler',
     headers := jsonb_build_object(
       'Content-Type', 'application/json',
-      'x-cron-secret', 'PASTE_CRON_SECRET_HERE'
+      'x-cron-secret', 'YWXUalrKhMZbS9nLXiKpSP1MjFoJAjS9yS4nInEv'
     ),
     body    := '{"kind":"shift_reminders"}'::jsonb,
     timeout_milliseconds := 60000

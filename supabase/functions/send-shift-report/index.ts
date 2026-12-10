@@ -12,6 +12,14 @@
 //                      recipients (admins + technical managers) are
 //                      chosen here, never by the client. Once per
 //                      email address per 7 days.
+//   * "shift_reminders" called by a Supabase cron job (not a person):
+//                      emails everyone with a CONFIRMED shift tomorrow.
+//                      Needs header x-cron-secret = CRON_SECRET. Only
+//                      runs at SHIFT_REMINDER_HOUR (default 18) London
+//                      time and once per date, so the job can be
+//                      scheduled at 17:00 and 18:00 UTC to cover BST.
+//                      Test with {"kind":"shift_reminders","force":true,
+//                      "date":"YYYY-MM-DD"}.
 //
 //  Security:
 //   * Caller must be signed in. "access_request" allows a pending
@@ -38,7 +46,9 @@
 //  type off are dropped (returned in `optedOut`). See OPTIONAL_TYPES.
 //
 //  Other secrets (optional): EMAIL_FROM, EMAIL_REPLY_TO,
-//  ALLOWED_RECIPIENT_DOMAINS, PORTAL_URL.
+//  ALLOWED_RECIPIENT_DOMAINS, PORTAL_URL, CRON_SECRET (needed for shift
+//  reminders), SHIFT_REMINDER_HOUR, EMAIL_CC (default
+//  production@richmix.org.uk, copied on every email; "none" turns it off).
 //  SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY are provided automatically.
 //  Single self-contained file so it can be pasted into the dashboard.
 // ============================================================
@@ -53,12 +63,19 @@ const SMTP_HOST = (Deno.env.get("SMTP_HOST") || "smtp.gmail.com").trim();
 const SMTP_PORT = Number(Deno.env.get("SMTP_PORT") || 465);
 const SMTP_FROM = Deno.env.get("EMAIL_FROM") || "Rich Mix Tech Portal <tech@richmix.org.uk>";
 const REPLY_TO = (Deno.env.get("EMAIL_REPLY_TO") || "").trim();
+// Copied (CC) on every email the portal sends. Override with the EMAIL_CC
+// secret (comma-separated), or set it to "none" to turn it off.
+const ALWAYS_CC = ((Deno.env.get("EMAIL_CC") ?? "production@richmix.org.uk").trim().toLowerCase() === "none"
+  ? "" : (Deno.env.get("EMAIL_CC") ?? "production@richmix.org.uk"))
+  .split(",").map((e) => e.trim().toLowerCase()).filter(Boolean);
 const PORTAL_URL = (Deno.env.get("PORTAL_URL") || "https://06koroow.github.io/rich_mix_tech_portal/").replace(/#.*$/, "");
 const ALLOWED_DOMAINS = (Deno.env.get("ALLOWED_RECIPIENT_DOMAINS") || "richmix.org.uk")
   .split(",").map((d) => d.trim().toLowerCase().replace(/^@/, "")).filter(Boolean);
 const MAX_RECIPIENTS = 25;
 const MAX_ATTACHMENT_BYTES = 4 * 1024 * 1024;
 const ACCESS_REQUEST_COOLDOWN_MS = 7 * 24 * 3600 * 1000;
+const CRON_SECRET = (Deno.env.get("CRON_SECRET") || "").trim();
+const REMINDER_HOUR = Number(Deno.env.get("SHIFT_REMINDER_HOUR") || 18);
 
 // Email types people can switch off for themselves (stored per person in
 // app_settings as "email_prefs:<email>" = { off: [types] }). Anything sent
@@ -66,6 +83,7 @@ const ACCESS_REQUEST_COOLDOWN_MS = 7 * 24 * 3600 * 1000;
 const OPTIONAL_TYPES = new Set([
   "hires_new", "hires_updates", "hires_assigned",
   "task_assigned", "fault_assigned", "access_requests", "rota",
+  "shift_reminders", "shift_changes", "maintenance_updates", "availability_reminders",
 ]);
 
 // Drop recipients who've switched this type of email off.
@@ -239,6 +257,7 @@ function decodePdf(att: any): Attachment | { error: string } | null {
 
 async function deliver(recipients: string[], subject: string, html: string, text: string, attachment: Attachment | null, bcc: boolean) {
   const replyTo = EMAIL_RE.test(REPLY_TO.toLowerCase()) ? REPLY_TO : undefined;
+  const cc = ALWAYS_CC.filter((e) => EMAIL_RE.test(e) && !recipients.includes(e));
   if (SMTP_USER && SMTP_PASS) {
     const client = new SMTPClient({
       connection: { hostname: SMTP_HOST, port: SMTP_PORT, tls: true, auth: { username: SMTP_USER, password: SMTP_PASS } },
@@ -248,6 +267,7 @@ async function deliver(recipients: string[], subject: string, html: string, text
         from: `${displayName(SMTP_FROM)} <${SMTP_USER}>`,
         // Group emails go out as BCC so recipients don't see each other's addresses.
         ...(bcc ? { to: SMTP_USER, bcc: recipients } : { to: recipients }),
+        ...(cc.length ? { cc } : {}),
         ...(replyTo ? { replyTo } : {}),
         subject,
         content: text,
@@ -275,6 +295,7 @@ async function deliver(recipients: string[], subject: string, html: string, text
       body: JSON.stringify({
         from: SMTP_FROM,
         ...(bcc ? { to: [recipients[0]], bcc: recipients.slice(1) } : { to: recipients }),
+        ...(cc.length ? { cc } : {}),
         ...(replyTo ? { reply_to: replyTo } : {}),
         subject, html, text,
         ...(attachment ? { attachments: [{ filename: attachment.filename, content: b64 }] } : {}),
@@ -286,6 +307,96 @@ async function deliver(recipients: string[], subject: string, html: string, text
   }
   console.warn("[Email-Handler] No email provider configured. Not sent:", { to: recipients, subject });
   return { ok: false, mode: "logged", status: 503, error: "Email not sent: set SMTP_USER + SMTP_PASS (or RESEND_API_KEY) on Supabase." } as const;
+}
+
+/* ---------------- Shift reminders (cron) ---------------- */
+// Today's date and hour in London.
+function londonNow(d = new Date()) {
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Europe/London", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", hourCycle: "h23",
+  }).formatToParts(d);
+  const get = (t: string) => parts.find((p) => p.type === t)?.value || "";
+  return { ymd: `${get("year")}-${get("month")}-${get("day")}`, hour: Number(get("hour")) };
+}
+function addDays(ymd: string, n: number): string {
+  const [y, m, d] = ymd.split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10);
+}
+// Bookings store dates as YYYY-MM-DD, but older rows may be DD/MM/YYYY.
+function dateVariants(ymd: string): string[] {
+  const [y, m, d] = ymd.split("-");
+  return [ymd, `${d}/${m}/${y}`, `${Number(d)}/${Number(m)}/${y}`, `${y}/${m}/${d}`];
+}
+function longDate(ymd: string): string {
+  const [y, m, d] = ymd.split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1, d)).toLocaleDateString("en-GB", { timeZone: "UTC", weekday: "long", day: "numeric", month: "long" });
+}
+function hhmm(v: unknown): string {
+  return String(v || "").slice(0, 5) || "TBC";
+}
+
+async function sendShiftReminders(admin: Admin, payload: Record<string, any>) {
+  const now = londonNow();
+  const force = payload.force === true;
+  if (!force && now.hour !== REMINDER_HOUR) return { ok: true, skipped: `only sends at ${REMINDER_HOUR}:00 London time` };
+  const target = /^\d{4}-\d{2}-\d{2}$/.test(String(payload.date || "")) ? String(payload.date) : addDays(now.ymd, 1);
+  const sentKey = "shift_reminders_sent:" + target;
+  if (!force) {
+    const { data: prev } = await admin.from("app_settings").select("value").eq("key", sentKey).maybeSingle();
+    if (prev) return { ok: true, skipped: "already sent for " + target };
+  }
+
+  const { data: rows, error } = await admin.from("bookings")
+    .select('id, "eventId", "eventName", space, date, "startTime", "finishTime", "userId", role, status')
+    .in("date", dateVariants(target));
+  if (error) return { ok: false, status: 500, error: "Couldn't read bookings: " + error.message };
+
+  // Confirmed shifts with a real person, one line per event/time per person.
+  const byUser = new Map<string, any[]>();
+  for (const b of rows || []) {
+    if (String(b.status || "").toLowerCase() !== "confirmed" || !b.userId) continue;
+    const list = byUser.get(b.userId) || [];
+    const key = [b.eventId || b.eventName, b.space, b.startTime, b.finishTime].join("|");
+    const same = list.find((x) => x._key === key);
+    if (same) { if (b.role && !String(same.role || "").includes(b.role)) same.role = [same.role, b.role].filter(Boolean).join(" / "); continue; }
+    list.push({ ...b, _key: key });
+    byUser.set(b.userId, list);
+  }
+  if (!byUser.size) {
+    await admin.from("app_settings").upsert({ key: sentKey, value: { sentAt: Date.now(), sent: 0 } }, { onConflict: "key" });
+    return { ok: true, sent: 0, date: target };
+  }
+
+  const { data: people } = await admin.from("users")
+    .select('id, email, status, "firstName"').in("id", Array.from(byUser.keys())).eq("status", "active");
+  const link = portalLink("#/rota");
+  const day = longDate(target);
+  let sent = 0, failed = 0, optedOut = 0;
+  for (const u of people || []) {
+    const email = String(u.email || "").toLowerCase();
+    if (!EMAIL_RE.test(email)) continue;
+    const pref = await applyPreferences(admin, [email], "shift_reminders");
+    if (!pref.recipients.length) { optedOut++; continue; }
+    const shifts = (byUser.get(u.id) || []).sort((a, b) => String(a.startTime).localeCompare(String(b.startTime)));
+    const first = shifts[0];
+    const subject = oneLine(`Shift reminder: ${first.eventName || "Shift"} tomorrow, ${hhmm(first.startTime)}` + (shifts.length > 1 ? ` (+${shifts.length - 1} more)` : ""), 200);
+    const intro = `Hi ${u.firstName || "there"}, a reminder that you're working tomorrow, ${day}.`;
+    const fields: [string, string][] = [];
+    shifts.slice(0, 4).forEach((b, i) => {
+      const n = shifts.length > 1 ? ` ${i + 1}` : "";
+      fields.push([`Shift${n}`, oneLine(b.eventName || "Shift", 200)]);
+      fields.push([`Time${n}`, `${hhmm(b.startTime)}\u2013${hhmm(b.finishTime)}`]);
+      fields.push([`Where${n}`, oneLine([b.space, b.role].filter(Boolean).join(", ") || "TBC", 200)]);
+    });
+    const html = frame("Your shift tomorrow", "Rich Mix Tech Portal",
+      `<p style="font-size:14px;line-height:1.5;margin:0 0 16px 0;">${esc(intro)}</p>` + fieldsTable(fields) +
+      (link ? button(link, "Open the rota") : ""));
+    const text = [intro, "", ...fields.map(([k, v]) => `${k}: ${v}`), "", link ? `Open the rota: ${link}` : ""].join("\n").trim();
+    const res = await deliver([email], subject, html, text, null, false);
+    if (res.ok) sent++; else failed++;
+  }
+  await admin.from("app_settings").upsert({ key: sentKey, value: { sentAt: Date.now(), sent, failed, optedOut } }, { onConflict: "key" });
+  return { ok: failed === 0, sent, failed, optedOut, date: target };
 }
 
 /* ---------------- Handler ---------------- */
@@ -302,6 +413,14 @@ serve(async (req) => {
     let payload: Record<string, any>;
     try { payload = await req.json(); } catch { return json({ error: "Invalid JSON body" }, 400); }
     const kind = String(payload?.kind || "shift_report");
+
+    // ---------- shift_reminders: called by the cron job, not a person ----------
+    if (kind === "shift_reminders") {
+      if (CRON_SECRET.length < 16) return json({ error: "Set a CRON_SECRET (16+ characters) on the function first" }, 503);
+      if ((req.headers.get("x-cron-secret") || "") !== CRON_SECRET) return json({ error: "Forbidden" }, 403);
+      const res: any = await sendShiftReminders(admin, payload);
+      return json(res, res.ok === false && res.status ? res.status : 200);
+    }
 
     const caller = await identifyCaller(req, admin);
     if ("error" in caller) return json({ error: caller.error }, caller.status);

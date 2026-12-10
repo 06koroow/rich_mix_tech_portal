@@ -1807,6 +1807,10 @@ RMTP.views.rota = (function () {
                 ${ui.icon('mail', 'w-4 h-4')}
                 <span>Send PDF Rota</span>
               </button>
+              <button id="btn-avail-reminder" class="btn btn-ghost text-xs flex-1 sm:flex-initial justify-center border border-line hover:border-accent" title="Email techs asking them to fill in their availability">
+                ${ui.icon('calendar', 'w-4 h-4')}
+                <span>Availability Reminder</span>
+              </button>
               <button id="btn-add-booking" class="btn btn-ghost text-xs flex-1 sm:flex-initial justify-center">
                 ${ui.icon('plus', 'w-4 h-4')}
                 <span>+ Book Shift</span>
@@ -8499,6 +8503,10 @@ RMTP.views.rota = (function () {
 
     el.querySelector('#btn-pdf-rota')?.addEventListener('click', () => {
       openPdfRotaModal();
+    });
+
+    el.querySelector('#btn-avail-reminder')?.addEventListener('click', () => {
+      if (RMTP.email && RMTP.email.openAvailabilityReminder) RMTP.email.openAvailabilityReminder();
     });
 
     el.querySelector('#btn-add-booking')?.addEventListener('click', () => {

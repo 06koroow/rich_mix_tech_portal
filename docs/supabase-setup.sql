@@ -673,6 +673,8 @@ alter table public.tasks add column if not exists "linkedFaultId" text default '
 alter table public.tasks add column if not exists "linkedReportId" text default '';
 alter table public.tasks add column if not exists "taggedUserIds" jsonb default '[]'::jsonb;
 alter table public.tasks add column if not exists "taggedUserNames" jsonb default '[]'::jsonb;
+-- Hires Desk ticket thread (status, replies). Without it replies never leave the author's browser.
+alter table public.tasks add column if not exists "hiresMeta" jsonb;
 
 alter table public.tasks enable row level security;
 drop policy if exists rw_all_tasks on public.tasks;

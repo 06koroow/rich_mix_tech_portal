@@ -13,6 +13,12 @@ RMTP.syncSb = (function () {
   if (unsupportedCols.advancing.artifaxHistory === undefined) {
     unsupportedCols.advancing.artifaxHistory = true;
   }
+  // Hires Desk replies live in tasks.hiresMeta. Older devices cached that column as
+  // missing and stopped sending it; forget that so they retry (re-marked if still absent).
+  if (unsupportedCols.tasks && unsupportedCols.tasks.hiresMeta) {
+    delete unsupportedCols.tasks.hiresMeta;
+    try { localStorage.setItem('rmtp_unsupported_cols', JSON.stringify(unsupportedCols)); } catch (e) {}
+  }
   if (unsupportedCols.procedures) {
     delete unsupportedCols.procedures;
     try { localStorage.setItem('rmtp_unsupported_cols', JSON.stringify(unsupportedCols)); } catch (e) {}
@@ -175,6 +181,21 @@ RMTP.syncSb = (function () {
     }
   }
   
+  // Merge a ticket thread held locally with the copy from Supabase. Replies are
+  // unioned by id so nobody's reply is lost; status etc. come from the newer copy.
+  // Returns `remote` itself when the local copy adds nothing.
+  function mergeHiresMeta(local, remote) {
+    if (!local || typeof local !== 'object') return remote;
+    if (!remote || typeof remote !== 'object') return local;
+    const remoteReplies = Array.isArray(remote.replies) ? remote.replies : [];
+    const seen = new Set(remoteReplies.map((x) => x && x.id));
+    const extra = (Array.isArray(local.replies) ? local.replies : []).filter((x) => x && x.id && !seen.has(x.id));
+    const localNewer = Number(local.updatedAt || 0) > Number(remote.updatedAt || 0);
+    if (!extra.length && !localNewer) return remote;
+    const replies = remoteReplies.concat(extra).sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
+    return Object.assign({}, localNewer ? local : remote, { replies: replies, updatedAt: Math.max(Number(local.updatedAt || 0), Number(remote.updatedAt || 0)) });
+  }
+
   function markColumnUnsupported(table, col) {
     if (!unsupportedCols[table]) unsupportedCols[table] = {};
     unsupportedCols[table][col] = true;
@@ -970,6 +991,7 @@ RMTP.syncSb = (function () {
       : null;
 
     let mutated = false;
+    const hiresBackfill = [];
     rows.forEach((r) => {
       if (!r || r.id == null) return;
       remoteIds.add(r.id);
@@ -1069,8 +1091,13 @@ RMTP.syncSb = (function () {
           r.completedAt = existing.completedAt;
           r.completedBy = existing.completedBy;
         }
-        if (existing.hiresMeta && !r.hiresMeta) {
-          r.hiresMeta = existing.hiresMeta;
+        if (existing.hiresMeta) {
+          const merged = mergeHiresMeta(existing.hiresMeta, r.hiresMeta);
+          if (merged !== r.hiresMeta) {
+            r.hiresMeta = merged;
+            // This device has replies Supabase doesn't: push them up.
+            if (!isColumnUnsupported(table, 'hiresMeta')) hiresBackfill.push(r.id);
+          }
         }
         if (Array.isArray(existing.subtasks) && existing.subtasks.length) {
           if (!Array.isArray(r.subtasks) || !r.subtasks.length || localTime > remoteTime) {
@@ -1161,6 +1188,10 @@ RMTP.syncSb = (function () {
       const nextList = order.filter((id) => byId.has(id)).map((id) => byId.get(id));
       store.write(coll, nextList);
     }
+    hiresBackfill.forEach((id) => {
+      const rec = store.find('tasks', id);
+      if (rec) store.upsert('tasks', rec);
+    });
     if ((coll === 'tasks' || coll === 'advancing') && RMTP.hires && typeof RMTP.hires.hydrateAll === 'function') {
       RMTP.hires.hydrateAll();
     }

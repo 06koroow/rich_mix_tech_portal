@@ -6,7 +6,8 @@
 -- BEFORE RUNNING:
 --   1. Add a CRON_SECRET secret to Edge Functions (any random 32+ character
 --      string, e.g. from a password generator).
---   2. Replace PASTE_CRON_SECRET_HERE below with the same value.
+--   2. Replace PASTE_CRON_SECRET_HERE below with the same value IN THE SQL
+--      EDITOR ONLY. Don't save the real secret in this file: the repo is public.
 --   3. Redeploy Email-Handler with the latest index.ts.
 --
 -- Safe to re-run: scheduling the same job name again replaces it.
@@ -23,7 +24,11 @@ select cron.schedule(
     url     := 'https://xumaqyrilbmskcvpmjmk.supabase.co/functions/v1/Email-Handler',
     headers := jsonb_build_object(
       'Content-Type', 'application/json',
-      'x-cron-secret', 'YWXUalrKhMZbS9nLXiKpSP1MjFoJAjS9yS4nInEv'
+      -- Supabase rejects calls with no Authorization header. This is the
+      -- portal's public (publishable) key, already visible in the site's code.
+      'apikey', 'sb_publishable_eIbRs4RTeQn1aeYKPv7lrA_ejaLzuwT',
+      'Authorization', 'Bearer sb_publishable_eIbRs4RTeQn1aeYKPv7lrA_ejaLzuwT',
+      'x-cron-secret', 'PASTE_CRON_SECRET_HERE'
     ),
     body    := '{"kind":"shift_reminders"}'::jsonb,
     timeout_milliseconds := 60000

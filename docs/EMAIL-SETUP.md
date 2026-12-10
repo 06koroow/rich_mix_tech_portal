@@ -19,7 +19,19 @@ The browser side is `js/email.js`.
 | Someone requests portal access | Admins + Technical Managers (max once a week per person) |
 | Admin approves an account | The new user |
 | End-of-shift report (Advancing) | The report recipient list (unchanged) |
-| Rota > Send PDF Rota | Booked techs, PDF attached, BCC |
+| Rota > Send PDF Rota (pick "This month" for the monthly rota) | Booked techs, PDF attached, BCC |
+| **Automatic, 6pm the evening before**: shift reminder | Everyone with a confirmed shift tomorrow (one email each) |
+| **Shift times changed** (rota, Advancing or Artifax): a popup asks the manager/Senior Tech who made the edit; nothing is sent until they press Send | The people whose times changed |
+| Maintenance > **Email update** on a fault/order (manual) | Assigned tech + Senior Techs + Technical Managers (you can untick people) |
+| Rota > **Availability Reminder** (manual) | Techs you pick; people with nothing entered for that month are ticked |
+
+Every email is also **CC'd to production@richmix.org.uk** (change with the
+`EMAIL_CC` secret, or set it to `none`). Note that this includes one copy of
+every individual shift reminder and shift-change email.
+
+Hires Desk > **Create job** opens the Jobs & Tasks form pre-filled from the
+ticket. The assigned tech gets the normal "task assigned" email, and the
+ticket shows the job and gets an internal note.
 
 Never emailed: internal notes on Hires tickets, and anything you did to
 yourself (you assign yourself, you reply to your own ticket).
@@ -42,6 +54,10 @@ only see the types that apply to them.
 | Jobs & Tasks: assigned or tagged | Task assignment and tags |
 | Maintenance: fault or order assigned | Fault / consumables assignment |
 | Rota PDFs | "Email PDF to Techs" |
+| Shift reminders | The 6pm reminder the night before |
+| Shift time changes | Emails sent from the shift-change popup |
+| Availability reminders | Rota > Availability Reminder |
+| Maintenance updates | Maintenance > Email update |
 | Access requests (admins + TMs only) | Someone asks for portal access |
 
 Always sent: account approved, and shift reports (controlled by the
@@ -65,11 +81,19 @@ matter which screen triggered the email.
    | `EMAIL_REPLY_TO` | optional: where replies should go (e.g. the tech team inbox) |
    | `ALLOWED_RECIPIENT_DOMAINS` | `richmix.org.uk` (plus any other domains shift reports go to, comma-separated) |
    | `PORTAL_URL` | `https://06koroow.github.io/rich_mix_tech_portal/` |
+   | `CRON_SECRET` | any random 32+ character string (for shift reminders) |
+   | `EMAIL_CC` | optional: defaults to `production@richmix.org.uk`; `none` turns it off |
 
 3. **Deploy the function**: Edge Functions > **Email-Handler** > Code,
    replace everything with `supabase/functions/send-shift-report/index.ts`,
    then **Deploy**.
-4. **Test**: Hires Desk > New Hires Request as a Hires user. Tech leads
+4. **Shift reminders schedule**: open
+   `supabase/migrations/20261210000000_shift_reminder_cron.sql`, replace
+   `PASTE_CRON_SECRET_HERE` with your `CRON_SECRET`, and run it in the SQL
+   editor. Check it under Integrations > Cron (job "shift-reminders").
+   To send a test now (to everyone confirmed on that date):
+   `select net.http_post(url := '<project url>/functions/v1/Email-Handler', headers := jsonb_build_object('Content-Type','application/json','x-cron-secret','<CRON_SECRET>'), body := '{"kind":"shift_reminders","force":true,"date":"YYYY-MM-DD"}'::jsonb);`
+5. **Test**: Hires Desk > New Hires Request as a Hires user. Tech leads
    should get an email within a few seconds. If not, check Edge
    Functions > Email-Handler > **Logs**.
 

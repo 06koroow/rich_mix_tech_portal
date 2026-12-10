@@ -167,6 +167,7 @@ window.RMTP = window.RMTP || {};
       hireRef: String(m.hireRef || '').trim(),
       clientNotes: String(m.clientNotes || '').trim(),
       reportedById: m.reportedById || '',
+      jobIds: Array.isArray(m.jobIds) ? m.jobIds.filter(Boolean) : [],
       replies: replies,
       updatedAt: Number(m.updatedAt) || fallbackTs
     };
@@ -487,6 +488,42 @@ window.RMTP = window.RMTP || {};
         'A Hires Desk request was assigned to you', myName() + ' made you the owner.', record.description, 'hires_assigned');
     }
     return record;
+  }
+
+  // Open the Jobs & Tasks form pre-filled from a ticket. The new job is
+  // recorded on the ticket (meta.jobIds) with an internal note.
+  function createJobFromTicket(ticket, onDone) {
+    if (!ticket || !RMTP.tasks || !RMTP.tasks.openModal) return;
+    const ev = ticket.linkedEventId ? store.find('advancing', ticket.linkedEventId) : null;
+    const space = ev ? formatSpace(ev.space) : (ticket.space || '');
+    RMTP.tasks.openModal(null, Object.assign(space ? { space: space } : {}, {
+      title: ticket.title || 'Hire job',
+      category: 'General',
+      source: 'manual',
+      priority: ticket.priority || 'Medium',
+      linkedEventId: ticket.linkedEventId || '',
+      filmTitle: ticket.filmTitle || (ev && ev.name) || '',
+      dueDate: ev && ev.date ? normDate(ev.date) : RMTP.localDateStr(),
+      description: (ticket.description || '') + '\n\nFrom Hires Desk ticket: ' + (ticket.title || ''),
+      assignedTechId: '',
+      assignedTechName: '',
+    }), (job) => {
+      if (!job || !job.id) return;
+      const t = store.find('tasks', ticket.id);
+      if (t) {
+        const meta = getMeta(t);
+        const nextMeta = Object.assign({}, meta, { jobIds: meta.jobIds.concat(job.id), updatedAt: Date.now() });
+        const updated = Object.assign({}, t, { hiresMeta: nextMeta, updatedAt: Date.now() });
+        store.upsert('tasks', updated);
+        mirrorToAdvancing(updated, null);
+        addReply(ticket.id, 'Job created in Jobs & Tasks: ' + (job.title || 'Untitled') +
+          (job.assignedTechName ? ' (assigned to ' + job.assignedTechName + ')' : ''), null, { internal: true });
+      }
+      if (typeof onDone === 'function') onDone(job);
+    });
+  }
+  function jobsForTicket(meta) {
+    return (meta.jobIds || []).map((id) => store.find('tasks', id)).filter((j) => j && !(store.isDeleted && store.isDeleted('tasks', j.id)));
   }
 
   // opts.internal: a tech-only note. Hidden from the Hires team, and it
@@ -1624,6 +1661,7 @@ window.RMTP = window.RMTP || {};
                 '</div>' +
               '</div>' +
               '<div class="flex items-center gap-1 shrink-0">' +
+                (!isHires ? '<button type="button" id="hires-create-job" class="btn btn-ghost !py-1 !px-2 text-xs flex items-center gap-1 border border-line" title="Create a job in Jobs &amp; Tasks from this ticket">' + ui.icon('list', 'w-3.5 h-3.5') + '<span>Create job</span></button>' : '') +
                 (allowEdit ? '<button type="button" id="hires-edit-btn" class="btn btn-ghost !py-1 !px-2 text-xs" title="Edit request">' + ui.icon('pen', 'w-3.5 h-3.5') + '</button>' : '') +
                 (allowDelete ? '<button type="button" id="hires-delete-btn" class="btn btn-ghost !py-1 !px-2 text-xs text-muted hover:text-danger" title="Delete request">' + ui.icon('trash', 'w-3.5 h-3.5') + '</button>' : '') +
               '</div>' +
@@ -1682,6 +1720,18 @@ window.RMTP = window.RMTP || {};
                 '</div>'
               ) : '') +
             '</div>' +
+
+            // Jobs created from this ticket
+            ((!isHires && jobsForTicket(meta).length) ? (
+              '<div class="space-y-1.5 pt-3 border-t border-line">' +
+                '<span class="eyebrow">Jobs from this ticket</span>' +
+                jobsForTicket(meta).map((j) =>
+                  '<a href="#/tasks?id=' + encodeURIComponent(j.id) + '" class="flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-line bg-panel2/40 hover:bg-panel2 text-xs">' +
+                    '<span class="text-ink font-medium truncate">' + ui.esc(j.title || 'Untitled job') + '</span>' +
+                    '<span class="text-muted shrink-0">' + ui.esc((j.assignedTechName || 'Unassigned') + ' \u00b7 ' + (j.status || 'Pending')) + '</span>' +
+                  '</a>').join('') +
+              '</div>'
+            ) : '') +
 
             // Conversation Thread
             '<div class="space-y-3 pt-3 border-t border-line">' +
@@ -2109,6 +2159,9 @@ window.RMTP = window.RMTP || {};
             render();
           });
         }
+        const jobBtn = el.querySelector('#hires-create-job');
+        if (jobBtn) jobBtn.addEventListener('click', () => createJobFromTicket(selected, () => render()));
+
         const editBtn = el.querySelector('#hires-edit-btn');
         if (editBtn) {
           editBtn.addEventListener('click', () => {
@@ -2295,6 +2348,7 @@ window.RMTP = window.RMTP || {};
     addReply,
     updateStatus,
     statusLabel,
+    createJobFromTicket,
     assignTech,
     deleteRequest,
     isEligibleHiresTech,

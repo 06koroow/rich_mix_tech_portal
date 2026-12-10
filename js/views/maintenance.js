@@ -1441,6 +1441,9 @@ RMTP.views.maintenance = function (el, params, query) {
       const quickRecBtn = qSel('[data-quick-receive="' + r.id + '"]');
       if (quickRecBtn) quickRecBtn.addEventListener('click', () => setStatus(r, 'Resolved'));
 
+      const emailUpdateBtn = qSel('[data-email-update="' + r.id + '"]');
+      if (emailUpdateBtn) emailUpdateBtn.addEventListener('click', () => RMTP.email.openMaintenanceUpdate(store.find('maintenance', r.id) || r));
+
       const dispatchJobBtn = qSel('[data-dispatch-job="' + r.id + '"]');
       if (dispatchJobBtn) {
         dispatchJobBtn.addEventListener('click', () => {
@@ -1636,6 +1639,12 @@ RMTP.views.maintenance = function (el, params, query) {
       '</button>'
     );
 
+    const emailUpdateHtml = (RMTP.email && RMTP.email.openMaintenanceUpdate) ? (
+      '<button type="button" data-email-update="' + r.id + '" class="btn btn-ghost !py-1 !px-2.5 text-xs flex items-center gap-1.5 border border-line" title="Email an update to the assigned tech, Senior Techs and Technical Managers">' +
+        ui.icon('mail', 'w-3.5 h-3.5') + '<span>Email update</span>' +
+      '</button>'
+    ) : '';
+
     const shiftBadgesHtml = (linkedShifts.length ? (
       '<div class="mt-2.5 pt-2 border-t border-line/50 flex flex-wrap gap-2 items-center">' +
         linkedShifts.map((s) => {
@@ -1657,14 +1666,14 @@ RMTP.views.maintenance = function (el, params, query) {
         '<button type="button" data-add-shift="' + r.id + '" class="text-[11px] text-accent hover:underline flex items-center gap-1 ml-1" title="Add to another shift">' +
           ui.icon('plus', 'w-3 h-3') + '<span>Add to another shift</span>' +
         '</button>' +
-        jobBadgeHtml +
+        jobBadgeHtml + emailUpdateHtml +
       '</div>'
     ) : (
       '<div class="mt-2 pt-2 border-t border-line/40 flex items-center gap-2 flex-wrap">' +
         '<button type="button" data-add-shift="' + r.id + '" class="btn btn-secondary !py-1 !px-2.5 text-xs flex items-center gap-1.5 text-accent hover:bg-accent/10">' +
           ui.icon('clock', 'w-3.5 h-3.5 text-accent') + '<span>Add to Maintenance Shift</span>' +
         '</button>' +
-        jobBadgeHtml +
+        jobBadgeHtml + emailUpdateHtml +
       '</div>'
     ));
 
